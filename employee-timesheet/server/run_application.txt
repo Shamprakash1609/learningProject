@@ -1,0 +1,142 @@
+EMPLOYEE TIMESHEET API - CLONE AND RUN
+======================================
+
+Requirements
+------------
+- Git
+- Python 3.10 or newer
+- Internet access to install the Python packages
+
+The commands below assume the repository is cloned into a folder named
+"learningProject". Run all server commands from employee-timesheet/server.
+
+
+macOS
+-----
+1. Clone the repository and enter the server folder:
+
+   git clone https://github.com/Shamprakash1609/learningProject.git
+   cd learningProject/employee-timesheet/server
+
+2. Create and activate a virtual environment:
+
+   python3 -m venv venv
+   source venv/bin/activate
+
+3. Install dependencies:
+
+   python -m pip install --upgrade pip
+   python -m pip install -r requirements.txt
+
+4. Create the local environment file:
+
+   Create a file named .env in this folder with a text editor. Generate two
+   different secret values by running this command twice:
+
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+
+   Put the two generated values in ACCESS_TOKEN_SECRET and REFRESH_TOKEN_SECRET:
+
+   DATABASE_URL=sqlite:///./employee_timesheet.db
+   API_URL=/api/v1
+   ACCESS_TOKEN_SECRET=PASTE_FIRST_GENERATED_VALUE
+   REFRESH_TOKEN_SECRET=PASTE_SECOND_GENERATED_VALUE
+   ACCESS_TOKEN_EXPIRE_MINUTES=15
+   REFRESH_TOKEN_EXPIRE_DAYS=7
+   CORS_ORIGINS=http://localhost:3000,http://localhost:5173
+
+   Replace both PASTE values with the generated values. Keep .env private.
+
+5. Create and seed the local SQLite database:
+
+   python -m database.seed
+
+   The seed command can be run again safely. It adds missing demo users,
+   projects, and sample timesheets without duplicating matching sample rows.
+   Existing user/project records (including changed passwords) are preserved.
+
+6. Start the API:
+
+   uvicorn main:app --reload
+
+
+Windows (PowerShell)
+--------------------
+1. Clone the repository and enter the server folder:
+
+   git clone https://github.com/Shamprakash1609/learningProject.git
+   cd learningProject\employee-timesheet\server
+
+2. Create and activate a virtual environment:
+
+   py -3 -m venv venv
+   .\venv\Scripts\Activate.ps1
+
+   If PowerShell blocks activation, use the virtual-environment Python directly
+   in the following commands:
+
+   .\venv\Scripts\python.exe -m pip install --upgrade pip
+   .\venv\Scripts\python.exe -m pip install -r requirements.txt
+
+   If activation worked, use:
+
+   python -m pip install --upgrade pip
+   python -m pip install -r requirements.txt
+
+3. Create the local environment file:
+
+   Create a file named .env in this folder with a text editor. Generate two
+   different secret values by running this command twice:
+
+   py -c "import secrets; print(secrets.token_urlsafe(32))"
+
+   Put the two generated values in ACCESS_TOKEN_SECRET and REFRESH_TOKEN_SECRET:
+
+   DATABASE_URL=sqlite:///./employee_timesheet.db
+   API_URL=/api/v1
+   ACCESS_TOKEN_SECRET=PASTE_FIRST_GENERATED_VALUE
+   REFRESH_TOKEN_SECRET=PASTE_SECOND_GENERATED_VALUE
+   ACCESS_TOKEN_EXPIRE_MINUTES=15
+   REFRESH_TOKEN_EXPIRE_DAYS=7
+   CORS_ORIGINS=http://localhost:3000,http://localhost:5173
+
+   Replace both PASTE values with the generated values. Keep .env private.
+
+4. Create and seed the local SQLite database:
+
+   python -m database.seed
+
+   If the virtual environment is not activated, use:
+
+   .\venv\Scripts\python.exe -m database.seed
+
+   The seed command can be run again safely. It adds missing demo users,
+   projects, and sample timesheets without duplicating matching sample rows.
+   Existing user/project records (including changed passwords) are preserved.
+
+5. Start the API:
+
+   uvicorn main:app --reload
+
+   If the virtual environment is not activated, use:
+
+   .\venv\Scripts\uvicorn.exe main:app --reload
+
+
+Using the API
+-------------
+- API base URL: http://127.0.0.1:8000
+- Swagger UI:   http://127.0.0.1:8000/docs
+- Health check: http://127.0.0.1:8000/
+- Seeded demo users: admin@example.com, pm@example.com, emp@example.com,
+  emp2@example.com
+- Initial demo password on a fresh database: Password123!
+- API and Postman examples: apidocs.txt
+
+On startup, SQLite databases created by an older OTP version are migrated to
+remove obsolete OTP-only token columns. Existing token and application records
+are preserved; you do not need to delete the database.
+
+The SQLite database is created locally as employee_timesheet.db and is not
+included in Git. Stop the server with Ctrl+C. If activated, leave the virtual
+environment with "deactivate".

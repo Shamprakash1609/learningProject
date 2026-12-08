@@ -1,0 +1,303 @@
+EMPLOYEE TIMESHEET MANAGEMENT SYSTEM - API & POSTMAN GUIDE
+===============================================================
+Base URL   : http://127.0.0.1:8000
+API Prefix : /api/v1
+Swagger UI : http://127.0.0.1:8000/docs
+Auth Header: Authorization: Bearer <ACCESS_TOKEN>
+Roles      : EMPLOYEE | PROJECT_MANAGER | ADMIN
+
+START HERE
+----------
+1. From employee-timesheet/server, seed the database with `python -m database.seed`.
+2. Start the API with `uvicorn main:app --reload`; keep that terminal running.
+3. In Postman, choose a local environment and set `baseUrl` to
+   `http://127.0.0.1:8000`. Use `{{baseUrl}}/api/v1/...` for API requests.
+4. Send requests in the section order below. Some requests change passwords,
+   tokens, or timesheet status, so do not run the examples out of order.
+
+Seed users: admin@example.com | pm@example.com | emp@example.com | emp2@example.com
+Initial password: Password123! (only when each account is first created)
+Seeding does not reset existing passwords. In this guide, the employee password
+is changed to NewPassword123! before the employee login example. After doing
+that reset, Password123! will no longer work for emp@example.com.
+If login returns "Invalid email or password," the account may already have a
+different password; use reset-password below to set one you know, then log in
+with that exact password. Rerunning the seed does not restore old passwords.
+
+Postman setup
+-------------
+Create these environment variables: `baseUrl`, `ADMIN_TOKEN`, `REFRESH_TOKEN`,
+`PM_TOKEN`, `EMPLOYEE_TOKEN`, `PROJECT_ID`, `TIMESHEET_ID`, and
+`TEMP_TIMESHEET_ID`. Leave token and ID values blank initially.
+For protected requests, select Authorization -> Bearer Token and use the
+matching variable, such as `{{ADMIN_TOKEN}}`. For JSON bodies, select Body ->
+raw -> JSON. Auth login, refresh, and reset-password requests are public and do
+not need a bearer token.
+
+Seeding adds missing demo timesheets even if other timesheet rows already exist.
+It does not overwrite existing user or project records. On a fresh database,
+the seeded IDs are admin=1, PM=2, employee=3/4, project=1/2. If the database
+already has records, use the IDs returned by GET /api/v1/users/ and
+GET /api/v1/projects/ instead of assuming those IDs.
+On startup, a database from the older OTP version is migrated to remove legacy
+OTP-only token columns while preserving existing users, projects, and records.
+On a fresh seed, timesheet IDs 1, 2, 3, and 4 are respectively SUBMITTED,
+APPROVED, DRAFT, and SUBMITTED. Use IDs returned by the API in a non-empty DB.
+
+Copy a `curl` command -> Postman -> Import -> Raw text. Replace angle-bracket
+token placeholders with the matching Postman variable. After each login or
+refresh, copy the returned token into its environment variable. Refreshing
+admin tokens or resetting the employee password revokes the previous token;
+replace the affected variable immediately. Run logout last.
+When creating a project or timesheet, save its returned `id` in the matching
+ID variable and use that value in later requests. The numeric IDs shown below
+are for a fresh database only.
+The examples use a fresh seed and a date in the week starting 2026-12-07.
+Change the dates and week_start together when testing another week.
+
+---------------------------------------------------------------
+1. HEALTH
+---------------------------------------------------------------
+[GET] /  (Public) - Health check
+curl -X GET http://127.0.0.1:8000/
+
+---------------------------------------------------------------
+2. AUTHENTICATION (/api/v1/auth)
+---------------------------------------------------------------
+[POST] /api/v1/auth/login  (Public) - Login and get access & refresh tokens
+curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@example.com","password":"Password123!"}'
+
+Save the returned access_token as ADMIN_TOKEN and refresh_token as
+REFRESH_TOKEN. Repeat login for the roles used by the later examples; save the
+PM access_token as PM_TOKEN:
+curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"pm@example.com","password":"Password123!"}'
+
+[POST] /api/v1/auth/refresh  (Public) - Rotate refresh token for new tokens
+curl -X POST http://127.0.0.1:8000/api/v1/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token":"<REFRESH_TOKEN>"}'
+After refresh, replace both ADMIN_TOKEN and REFRESH_TOKEN with the returned
+values; the previous pair is revoked.
+
+[POST] /api/v1/auth/logout  (Auth) - Revoke current access token
+curl -X POST http://127.0.0.1:8000/api/v1/auth/logout \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+Run this after all other requests that use ADMIN_TOKEN.
+
+[GET] /api/v1/auth/profile  (Auth) - Get logged-in user profile
+curl -X GET http://127.0.0.1:8000/api/v1/auth/profile \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+[POST] /api/v1/auth/reset-password  (Public) - Set a new password using the account email
+This demo endpoint does not verify ownership of the email address. Do not expose it in production without an ownership check.
+curl -X POST http://127.0.0.1:8000/api/v1/auth/reset-password \
+  -H "Content-Type: application/json" \
+  -d '{"email":"emp@example.com","new_password":"NewPassword123!"}'
+This changes the employee password and revokes any existing employee tokens.
+From this point on, do not use Password123! for emp@example.com.
+
+Log in with the new password and save access_token as EMPLOYEE_TOKEN:
+curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"emp@example.com","password":"NewPassword123!"}'
+
+Successful GET, login, reset, and state-change requests return 200. Creating a
+user, project, or timesheet returns 201. For errors, read the response's detail:
+401 usually means invalid credentials or token, 403 means the account lacks
+permission, 404 usually means the ID does not exist, and 400 usually means the
+request conflicts with the current timesheet state or its validation rules.
+
+---------------------------------------------------------------
+3. USERS (/api/v1/users)
+---------------------------------------------------------------
+[POST] /api/v1/users/  (ADMIN) - Create user
+curl -X POST http://127.0.0.1:8000/api/v1/users/ \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"name":"Rahul Dev","email":"rahul@example.com","password":"Password123!","role":"EMPLOYEE"}'
+If you repeat this request, use a unique email address.
+
+[GET] /api/v1/users/  (ADMIN) - List users (optional: ?is_active=true&role=EMPLOYEE)
+curl -X GET "http://127.0.0.1:8000/api/v1/users/?skip=0&limit=50" \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+[GET] /api/v1/users/{user_id}  (ADMIN / PM for project team / Self) - Get user by ID
+curl -X GET http://127.0.0.1:8000/api/v1/users/2 \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+[PUT] /api/v1/users/{user_id}  (ADMIN) - Update user details or role
+curl -X PUT http://127.0.0.1:8000/api/v1/users/2 \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"name":"Rahul Updated","role":"PROJECT_MANAGER"}'
+This updates the PM display name on a fresh seed.
+
+[PATCH] /api/v1/users/{user_id}/deactivate  (ADMIN) - Deactivate user & revoke tokens
+curl -X PATCH http://127.0.0.1:8000/api/v1/users/4/deactivate \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+[PATCH] /api/v1/users/{user_id}/activate  (ADMIN) - Activate user
+curl -X PATCH http://127.0.0.1:8000/api/v1/users/4/activate \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+These examples use emp2@example.com on a fresh seed, not the PM account.
+
+---------------------------------------------------------------
+4. PROJECTS (/api/v1/projects)
+---------------------------------------------------------------
+[POST] /api/v1/projects/  (ADMIN) - Create project (project_manager_id must be PROJECT_MANAGER)
+curl -X POST http://127.0.0.1:8000/api/v1/projects/ \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"project_name":"Postman Test Project","project_code":"PRJ-POSTMAN-01","swon_won_number":"SWON-POSTMAN-01","description":"Backend API","project_manager_id":2}'
+To repeat this request, use a unique project_code and swon_won_number.
+
+[GET] /api/v1/projects/  (Auth) - List projects (Admin sees all; others see active)
+curl -X GET http://127.0.0.1:8000/api/v1/projects/ \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[GET] /api/v1/projects/{project_id}  (Auth) - Get project by ID
+curl -X GET http://127.0.0.1:8000/api/v1/projects/1 \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[PUT] /api/v1/projects/{project_id}  (ADMIN) - Update project or reassign manager
+curl -X PUT http://127.0.0.1:8000/api/v1/projects/3 \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"project_name":"Postman Test Project v2"}'
+On a fresh seed, POST /api/v1/projects/ creates project ID 3. Use its returned
+id instead if your database is not fresh.
+
+[GET] /api/v1/projects/{project_id}/employees  (ADMIN / Assigned PM) - List employees on project
+curl -X GET http://127.0.0.1:8000/api/v1/projects/1/employees \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[PATCH] /api/v1/projects/{project_id}/deactivate  (ADMIN) - Deactivate project
+curl -X PATCH http://127.0.0.1:8000/api/v1/projects/3/deactivate \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+Run after creating the new project. This leaves seeded project 1 active for
+the timesheet examples below.
+
+---------------------------------------------------------------
+5. TIMESHEETS (/api/v1/timesheets)
+---------------------------------------------------------------
+[POST] /api/v1/timesheets/  (Auth) - Create DRAFT entry (hours: >0 and <=24; SWON must match project)
+curl -X POST http://127.0.0.1:8000/api/v1/timesheets/ \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"project_id":1,"work_date":"2026-12-10","swon_won_number":"SWON-1001","is_billable":true,"task":"API dev","worked_hours":8.0,"comments":"Day 1"}'
+On a fresh seed this creates timesheet ID 5. Use the id from the response if
+your database already contains records.
+
+[GET] /api/v1/timesheets/  (Auth) - List entries (?start_date=2026-12-01&end_date=2026-12-31&project_id=1&status=DRAFT)
+curl -X GET "http://127.0.0.1:8000/api/v1/timesheets/?start_date=2026-12-01&end_date=2026-12-31" \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+[GET] /api/v1/timesheets/weekly  (Auth) - Get Monday-Sunday entries (?week_start=2026-12-07)
+curl -X GET "http://127.0.0.1:8000/api/v1/timesheets/weekly?week_start=2026-12-07" \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+[GET] /api/v1/timesheets/monthly  (Auth) - Get monthly entries (?year=2026&month=12)
+curl -X GET "http://127.0.0.1:8000/api/v1/timesheets/monthly?year=2026&month=12" \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+[GET] /api/v1/timesheets/{timesheet_id}  (Owner / Assigned PM / ADMIN) - Get entry by ID
+curl -X GET http://127.0.0.1:8000/api/v1/timesheets/5 \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+[PUT] /api/v1/timesheets/{timesheet_id}  (Owner) - Update DRAFT or REJECTED entry
+Update timesheet 5 while it is still DRAFT:
+curl -X PUT http://127.0.0.1:8000/api/v1/timesheets/5 \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"task":"Updated API task","worked_hours":7.5}'
+
+[DELETE] /api/v1/timesheets/{timesheet_id}  (Owner) - Delete DRAFT entry
+First create a second draft with POST /api/v1/timesheets/ using a different
+work_date, then delete its returned id while it is still DRAFT:
+curl -X POST http://127.0.0.1:8000/api/v1/timesheets/ \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"project_id":1,"work_date":"2026-12-11","swon_won_number":"SWON-1001","is_billable":false,"task":"Temporary draft","worked_hours":2.0}'
+On a fresh seed the created row is ID 6:
+curl -X DELETE http://127.0.0.1:8000/api/v1/timesheets/6 \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+[POST] /api/v1/timesheets/submit-week  (Auth) - Submit all DRAFT/REJECTED entries for a week
+Run after the create, update, and delete examples. This submits remaining DRAFT
+or REJECTED entries for the employee in that week:
+curl -X POST http://127.0.0.1:8000/api/v1/timesheets/submit-week \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"week_start":"2026-12-07"}'
+
+[GET] /api/v1/timesheets/history  (Auth) - Get submitted/approved/rejected history
+curl -X GET http://127.0.0.1:8000/api/v1/timesheets/history \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+---------------------------------------------------------------
+6. APPROVALS (/api/v1/approvals)
+---------------------------------------------------------------
+[GET] /api/v1/approvals/pending  (PROJECT_MANAGER) - Pending approvals for managed projects (?project_id=1)
+curl -X GET http://127.0.0.1:8000/api/v1/approvals/pending \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[GET] /api/v1/approvals/{timesheet_id}  (Owner / Assigned PM / ADMIN) - Timesheet + approval history
+curl -X GET http://127.0.0.1:8000/api/v1/approvals/5 \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[POST] /api/v1/approvals/{timesheet_id}/approve  (Assigned PM, not self) - Approve SUBMITTED entry
+First reject and then edit and resubmit timesheet 5 using EMPLOYEE_TOKEN:
+
+[POST] /api/v1/approvals/{timesheet_id}/reject  (Assigned PM, not self) - Reject SUBMITTED entry (comments required)
+curl -X POST http://127.0.0.1:8000/api/v1/approvals/5/reject \
+  -H "Authorization: Bearer <PM_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"comments":"Please clarify task details"}'
+
+After rejection, the owner can edit the entry and submit the week again:
+curl -X PUT http://127.0.0.1:8000/api/v1/timesheets/5 \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"task":"Updated after manager feedback"}'
+
+curl -X POST http://127.0.0.1:8000/api/v1/timesheets/submit-week \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"week_start":"2026-12-07"}'
+
+Now the resubmitted entry is SUBMITTED and can be approved:
+curl -X POST http://127.0.0.1:8000/api/v1/approvals/5/approve \
+  -H "Authorization: Bearer <PM_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"comments":"Approved"}'
+
+[GET] /api/v1/approvals/{timesheet_id}/history  (Owner / Assigned PM / ADMIN) - Approval audit history
+curl -X GET http://127.0.0.1:8000/api/v1/approvals/5/history \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+---------------------------------------------------------------
+7. REPORTS (/api/v1/reports)
+---------------------------------------------------------------
+[GET] /api/v1/reports/employee/weekly  (Auth) - Personal weekly report (?week_start=2026-12-07)
+curl -X GET "http://127.0.0.1:8000/api/v1/reports/employee/weekly?week_start=2026-12-07" \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+[GET] /api/v1/reports/employee/monthly  (Auth) - Personal monthly report (?year=2026&month=12)
+curl -X GET "http://127.0.0.1:8000/api/v1/reports/employee/monthly?year=2026&month=12" \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+
+[GET] /api/v1/reports/manager/project-summary  (PROJECT_MANAGER) - Managed project & team hours
+curl -X GET http://127.0.0.1:8000/api/v1/reports/manager/project-summary \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[GET] /api/v1/reports/manager/pending-approvals  (PROJECT_MANAGER) - Managed pending approvals count & list
+curl -X GET http://127.0.0.1:8000/api/v1/reports/manager/pending-approvals \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[GET] /api/v1/reports/manager/missing-timesheets  (PROJECT_MANAGER) - Missing submissions (?week_start=2026-12-07)
+curl -X GET "http://127.0.0.1:8000/api/v1/reports/manager/missing-timesheets?week_start=2026-12-07" \
+  -H "Authorization: Bearer <PM_TOKEN>"
+
+[GET] /api/v1/reports/admin/overview  (ADMIN) - Org-wide hours & status summary
+curl -X GET http://127.0.0.1:8000/api/v1/reports/admin/overview \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+[GET] /api/v1/reports/admin/missing-timesheets  (ADMIN) - Org-wide missing submissions (?week_start=2026-12-07)
+curl -X GET "http://127.0.0.1:8000/api/v1/reports/admin/missing-timesheets?week_start=2026-12-07" \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+[GET] /api/v1/reports/admin/pending-approvals  (ADMIN) - Org-wide pending approvals
+curl -X GET http://127.0.0.1:8000/api/v1/reports/admin/pending-approvals \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"

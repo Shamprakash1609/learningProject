@@ -1,0 +1,464 @@
+EMPLOYEE TIMESHEET API - BACKEND, DATABASE, AND ROUTE WORKFLOWS
+================================================================
+
+This guide describes the backend as it is currently implemented. It is an
+educational/demo API built with FastAPI, Pydantic, SQLAlchemy, and SQLite by
+default. The API prefix is /api/v1.
+
+
+1. REQUEST-TO-DATABASE FLOW
+---------------------------
+
+1. The client sends an HTTP request to the FastAPI application in main.py.
+2. FastAPI matches the URL and method to a handler registered by a module in
+   routes/.
+3. FastAPI validates query parameters and JSON bodies using Pydantic DTOs in
+   dtos/. Invalid input is rejected before the service changes the database.
+4. Depends(get_db) obtains a SQLAlchemy Session for the request. Protected
+   routes also call get_current_user, which validates the Bearer access token.
+   require_roles adds a role check where the route needs one.
+5. The route passes the validated data and session to a function in services/.
+   Services contain the business rules, permissions, SQLAlchemy queries, and
+   writes.
+6. Services read or modify ORM objects in models/. Writes are committed in a
+   transaction. On a write exception, the service rolls back and raises the
+   error.
+7. FastAPI serializes the returned object using the route's response_model.
+   DTOs configured with from_attributes can serialize SQLAlchemy model objects.
+8. The request-scoped database session is closed after the response.
+
+main.py initializes database tables during application startup, installs CORS
+middleware and exception handlers, and registers the route modules. HTTP errors
+are returned as JSON containing a "detail" field. Unexpected exceptions are
+logged with a traceback and returned as a generic 500 response.
+
+
+2. MODULE RESPONSIBILITIES
+-------------------------
+
+main.py
+  Creates the FastAPI application, initializes the schema at startup, sets
+  CORS and exception handling, and mounts the API routers.
+
+routes/
+  Defines HTTP paths, methods, status codes, dependencies, and response DTOs.
+  Handlers should remain thin: they delegate business logic to services/.
+
+services/
+  Implements the business workflows. This is where permissions that depend on
+  database relationships, status transitions, calculations, and transactions
+  are enforced.
+
+dtos/
+  Defines request validation and response shapes. For example, login requires
+  an email and password; a timesheet request validates its date and hour range.
+  DTOs are separate from ORM models so database fields are not automatically
+  exposed by an API response.
+
+models/
+  Defines SQLAlchemy tables, columns, foreign keys, constraints, and ORM
+  relationships. The models package imports every model so SQLAlchemy metadata
+  knows all tables before create_all runs.
+
+database/databasemanager.py
+  Loads the configured database URL, creates the SQLAlchemy Engine and session
+  factory, imports models, creates tables, and provides get_db(). SQLite
+  connections enable foreign-key enforcement. The default database URL is
+  sqlite:///./employee_timesheet.db, relative to the server working directory.
+
+middleware/auth_middleware.py
+  Validates access tokens and resolves the authenticated User. Its role helper
+  provides reusable role-based access control for routes.
+
+helpers/
+  Holds settings, password/JWT helpers, role and status enums, limits, and
+  calendar-week/month calculations.
+
+tests/
+  Uses temporary SQLite databases and FastAPI's TestClient to validate routes,
+  database constraints, authentication, and workflows without using the
+  developer's regular database.
+
+
+3. DATABASE CONNECTION AND LIFECYCLE
+------------------------------------
+
+Configuration:
+  helpers/config.py loads server/.env and reads DATABASE_URL, API_URL,
+  ACCESS_TOKEN_SECRET, REFRESH_TOKEN_SECRET, token lifetimes, and CORS_ORIGINS.
+  If DATABASE_URL is not set, SQLite uses ./employee_timesheet.db.
+
+Startup:
+  The FastAPI lifespan calls init_db(). DatabaseManager imports models and
+  calls Base.metadata.create_all(), creating missing tables. This creates the
+  schema; it does not insert the demo records.
+
+Per-request connection:
+  A route parameter declared as Depends(get_db) receives a SQLAlchemy Session.
+  The dependency yields the session and closes it in a finally block after the
+  request. Services use the session for ORM queries and transactions.
+
+Seeding:
+  From the server directory, run:
+      python -m database.seed
+  The seed module calls init_db(), then inserts the demo users, projects, and
+  sample timesheets. It commits the seed transaction and closes the session.
+  The data is intended for local learning/testing, not production.
+
+Important seed behavior:
+  The demo accounts are admin@example.com, pm@example.com, emp@example.com,
+  and emp2@example.com; their initial password is Password123!. The seed also
+  creates PRJ-001 and PRJ-002, managed by pm@example.com.
+  It adds four sample entries and one approval history record when those
+  records are missing. Sample entries are matched by employee, project, date,
+  and task; the approval is matched to its seeded timesheet/approver/action.
+  Existing unrelated timesheets no longer prevent missing sample records from
+  being inserted. Re-running the seed in the same week does not duplicate
+  these rows. Existing user/project rows are not overwritten, so their current
+  password and other changes are preserved.
+
+
+4. DATABASE MODEL AND RELATIONSHIPS
+-----------------------------------
+
+Tables and relationships:
+
+  users
+    One user row represents an EMPLOYEE, PROJECT_MANAGER, or ADMIN.
+    A user can own many timesheets and many login-token records. A user can
+    manage many projects and can be the approver on many history rows.
+
+  projects
+    Each project has one project_manager_id referencing users.id. A project
+    can have many timesheets. project_code is unique.
+
+  timesheets
+    Each row belongs to one employee (employee_id -> users.id) and one project
+    (project_id -> projects.id). It stores the work date, project SWON/WON
+    number, billable flag, task, hours, comments, current status, and
+    timestamps. A timesheet may have many approval-history rows.
+
+  tokens
+    Each row belongs to one user. It stores the issued access JWT and refresh
+    JWT, revocation flag, creation time, and session expiry time. This table
+    lets the API revoke tokens before their JWT expiry.
+
+  approval_history
+    Each row belongs to one timesheet and identifies the user who approved or
+    rejected it. It stores the action, optional comments, and action time. This
+    is the audit trail for approval decisions.
+
+Text relationship map:
+
+  users 1 -------- many projects          (project manager)
+  users 1 -------- many timesheets        (employee)
+  projects 1 ----- many timesheets
+  users 1 -------- many tokens
+  timesheets 1 --- many approval_history
+  users 1 -------- many approval_history (approver)
+
+Key constraints and deletion rules:
+  - users.email is unique.
+  - projects.project_code is unique.
+  - timesheets.worked_hours must be greater than 0 and no greater than 24.
+  - Deleting a user cascades to that user's timesheets and tokens. A project
+    manager referenced by a project cannot be deleted while referenced
+    (RESTRICT).
+  - A project referenced by a timesheet cannot be deleted (RESTRICT).
+  - Deleting a timesheet cascades to its approval history. An approver
+    referenced in approval history cannot be deleted (RESTRICT).
+  - The API normally deactivates users/projects instead of deleting them, so
+    historical records can remain available.
+
+The database has a 24-hour per-entry CHECK constraint. The service additionally
+checks the combined daily hours and the weekly submission limit. The current
+maximum weekly total is 84 hours. Email uniqueness and project-code uniqueness
+are enforced by the database and checked by the relevant services before
+insertion/update.
+
+
+5. AUTHENTICATION AND SHARED RULES
+----------------------------------
+
+Roles:
+  EMPLOYEE, PROJECT_MANAGER, ADMIN
+
+Timesheet states:
+  DRAFT -> SUBMITTED -> APPROVED
+                     \-> REJECTED -> (employee edits) -> SUBMITTED
+
+Access-token flow:
+  1. Login verifies the bcrypt password hash and account active flag.
+  2. The API creates a signed access JWT and refresh JWT.
+  3. Both token strings are stored in tokens with is_revoked=false.
+  4. Protected requests decode/verify the access JWT, check its type and
+     expiration, find the exact token row, reject revoked/expired sessions, and
+     ensure the related user still exists and is active.
+  5. Logout, password reset, and account deactivation revoke saved token rows.
+  6. Refresh validates the refresh JWT and its database row, revokes the old
+     pair, and stores a new access/refresh pair.
+
+The direct password-reset endpoint accepts only an account email and a new
+password. It does not send email or OTP and does not verify ownership of the
+email address. It is suitable only for this local/demo project; do not expose
+it publicly in a real account system without an ownership check.
+
+
+6. ROUTE WORKFLOWS
+------------------
+
+Health
+------
+
+GET /
+  Public. Returns the service health status and configured API prefix. Does
+  not query or change the database.
+
+
+Authentication (/api/v1/auth)
+-----------------------------
+
+POST /login
+  Public. Body: email, password. Finds the user by normalized email, checks the
+  bcrypt hash, then checks is_active. On success, creates and stores an access
+  and refresh token row and returns both tokens, expiry seconds, and safe user
+  profile data. Invalid credentials return 401; an inactive account returns
+  403.
+
+POST /refresh
+  Public, but requires a valid refresh token in the body. Verifies its JWT
+  signature, expiry, token type, user id, matching database record, revocation
+  state, session expiry, and active user. Revokes the old token row and stores
+  a rotated token pair. Invalid, expired, revoked, or inactive sessions return
+  401.
+
+POST /logout
+  Requires a valid Bearer access token. Finds the current token row and marks
+  it revoked. Returns a success message.
+
+GET /profile
+  Requires a valid Bearer access token. Returns the current user's public
+  profile; the password hash and tokens are not included.
+
+POST /reset-password
+  Public. Body: email and new_password (8-128 characters). Finds an active
+  user, replaces the stored password with a bcrypt hash, revokes that user's
+  non-revoked token rows, and returns a success message. No email or OTP step
+  exists in this application.
+
+
+Users (/api/v1/users)
+---------------------
+
+POST /
+  ADMIN only. Body: name, email, password, optional role. Checks that the
+  normalized email is unused, hashes the password, creates an active user, and
+  returns the profile (201).
+
+GET /
+  ADMIN only. Lists users, ordered by id. Supports skip, limit, is_active, and
+  role query filters.
+
+GET /{user_id}
+  Requires authentication. ADMIN can view any user; a user can view themselves.
+  A PROJECT_MANAGER can view a user when that user has a timesheet on a project
+  managed by that manager. Other access is forbidden.
+
+PUT /{user_id}
+  ADMIN only. Updates the supplied optional fields: name, email, password,
+  role, and is_active. Email must not conflict with another user. Passwords
+  are re-hashed. Deactivating a user revokes their active tokens; an
+  administrator cannot deactivate their own account.
+
+PATCH /{user_id}/deactivate
+  ADMIN only. Sets is_active=false and revokes active tokens. The administrator
+  cannot deactivate their own account.
+
+PATCH /{user_id}/activate
+  ADMIN only. Sets is_active=true. Existing revoked tokens remain revoked; the
+  user must log in again.
+
+
+Projects (/api/v1/projects)
+---------------------------
+
+POST /
+  ADMIN only. Body: project_name, project_code, swon_won_number,
+  project_manager_id, and optional description. Requires a unique project
+  code and an existing, active user with PROJECT_MANAGER role. Creates an
+  active project (201).
+
+GET /
+  Requires authentication. ADMIN sees all projects by default and can use
+  is_active to filter, plus skip/limit pagination. Non-admin users see only
+  active projects; the is_active filter does not expose inactive projects.
+
+GET /{project_id}
+  Requires authentication. Returns the project. ADMIN can view inactive
+  projects; the assigned PROJECT_MANAGER can also view their inactive project.
+  Other users cannot view an inactive project.
+
+PUT /{project_id}
+  ADMIN only. Updates supplied optional project fields. Project-code changes
+  must remain unique; a new manager must be an active PROJECT_MANAGER.
+
+PATCH /{project_id}/deactivate
+  ADMIN only. Sets is_active=false rather than deleting the project. Existing
+  timesheets remain linked to it.
+
+GET /{project_id}/employees
+  ADMIN or the project's assigned PROJECT_MANAGER only. Returns users who have
+  timesheet rows for that project. There is no separate project-membership
+  table; this endpoint derives the project team from timesheet records.
+
+
+Timesheets (/api/v1/timesheets)
+-------------------------------
+
+POST /
+  Requires authentication. Creates a DRAFT row for the current user. Body:
+  project_id, work_date, swon_won_number, task, worked_hours, is_billable, and
+  optional comments. The project must exist and be active; SWON/WON must match.
+  Entry hours must be greater than zero and at most 24, and total hours across
+  the user's entries for that date must not exceed 24.
+
+GET /
+  Requires authentication. Supports employee_id, project_id, start_date,
+  end_date, status, skip, and limit. ADMIN can query any employee. Other users
+  can only query their own records; requesting another employee's id returns
+  403. A start_date later than end_date returns 400.
+
+GET /weekly
+  Requires authentication. Returns the current user's entries between Monday
+  and Sunday for week_start, which defaults to the current week, plus total
+  hours.
+
+GET /monthly
+  Requires authentication. Returns the current user's entries and total hours
+  for year/month, defaulting to the current month.
+
+POST /submit-week
+  Requires authentication. Optional body: week_start (defaults to current
+  week). Finds the current user's DRAFT and REJECTED rows in that Monday-Sunday
+  period. Before changing any rows it checks combined daily hours, weekly
+  hours (greater than zero and no more than 84), and that every project's
+  active state and SWON/WON still match. If validation succeeds, changes all
+  eligible entries to SUBMITTED and sets submitted_at in one transaction. If
+  no eligible rows exist, returns 400.
+
+GET /history
+  Requires authentication. Returns the current user's SUBMITTED, APPROVED, and
+  REJECTED rows, newest submission/date first. DRAFT rows are omitted.
+
+GET /{timesheet_id}
+  Requires authentication. The owner and ADMIN can view any status. The
+  project's assigned PROJECT_MANAGER can view a non-DRAFT row. Other access
+  returns 403.
+
+PUT /{timesheet_id}
+  Requires authentication and ownership. Only DRAFT and REJECTED rows can be
+  edited. Supplied fields are updated; the resulting project, SWON/WON, date,
+  and daily hours are revalidated before commit.
+
+DELETE /{timesheet_id}
+  Requires authentication and ownership. Only a DRAFT row can be deleted.
+  Submitted or decided rows are retained for audit/workflow integrity.
+
+
+Approvals (/api/v1/approvals)
+-----------------------------
+
+GET /pending
+  PROJECT_MANAGER only. Returns SUBMITTED timesheets for projects managed by
+  the current manager, excluding the manager's own entries. Optional project_id
+  must refer to a project managed by that manager; skip/limit paginate results.
+
+GET /{timesheet_id}
+  Requires authentication. Returns the timesheet plus its approval-history
+  records. ADMIN and the employee owner may view it. The assigned manager may
+  view it unless it is still DRAFT.
+
+POST /{timesheet_id}/approve
+  PROJECT_MANAGER only. Optional body may include comments. The current user
+  must be the project's assigned manager, cannot approve their own entry, and
+  the timesheet must be SUBMITTED. Changes status to APPROVED and inserts an
+  APPROVED row in approval_history in the same transaction.
+
+POST /{timesheet_id}/reject
+  PROJECT_MANAGER only. Requires non-blank comments. Uses the same manager,
+  self-approval, and SUBMITTED checks as approve. Changes status to REJECTED and
+  inserts a REJECTED history row.
+
+GET /{timesheet_id}/history
+  Requires authentication and the same view permission as the approval detail
+  endpoint. Returns the ordered audit history for that timesheet.
+
+
+Reports (/api/v1/reports)
+-------------------------
+
+GET /employee/weekly
+  Requires authentication. Calculates the current user's hours and status
+  totals for the requested week (or current week): total, billable,
+  non-billable, approved, pending/SUBMITTED, rejected, and draft. Also returns
+  rejected entries and non-DRAFT submission history.
+
+GET /employee/monthly
+  Requires authentication. Same report fields, for the requested month or
+  current month.
+
+GET /manager/project-summary
+  PROJECT_MANAGER only. Aggregates timesheets on the manager's projects.
+  Optional project_id must belong to that manager; optional start_date and
+  end_date filter the period. Returns total/billable/non-billable hours,
+  status counts, project summaries, and employee hour totals.
+
+GET /manager/pending-approvals
+  PROJECT_MANAGER only. Returns count and rows currently SUBMITTED for the
+  manager's projects, excluding the manager's own entries. Optional project_id
+  must belong to the manager.
+
+GET /manager/missing-timesheets
+  PROJECT_MANAGER only. Builds active employee/project associations in the
+  manager's scope from existing timesheet rows. An employee is considered
+  covered for the selected week if they have any non-DRAFT timesheet in that
+  week (or in the selected project when project_id is provided); remaining
+  associations are returned grouped by employee. week_start defaults to the
+  current week, and an optional project_id must be managed by the requester.
+
+GET /admin/overview
+  ADMIN only. Aggregates all timesheets, optionally filtered by date range and
+  project. Returns total/billable/non-billable hours, counts by status, project
+  summaries, and employee hours.
+
+GET /admin/missing-timesheets
+  ADMIN only. Uses the same missing-timesheet calculation across all active
+  employee/project associations, with optional week_start and project_id
+  filters.
+
+GET /admin/pending-approvals
+  ADMIN only. Returns count and rows with SUBMITTED status, optionally limited
+  to one project.
+
+Reports are read-only: they query timesheets and related users/projects and
+calculate response data; they do not create or alter database rows.
+
+
+7. QUICK WORKFLOW EXAMPLE
+-------------------------
+
+1. Run the seed command to create demo accounts and sample project/time data.
+2. ADMIN logs in and can create users or projects.
+3. An employee logs in and creates a DRAFT timesheet for an active project.
+4. The employee submits a week. Validation runs for all eligible rows before
+   any status is changed.
+5. The assigned PROJECT_MANAGER lists pending approvals and approves or rejects
+   an entry.
+6. Each decision changes the timesheet status and appends an approval_history
+   record. The employee can edit a rejected entry and submit it again.
+7. Employee, manager, and admin report endpoints read the stored timesheets
+   according to their respective scopes.
+
+For runnable commands see run_application.txt. For request examples and
+Postman/cURL payloads see apidocs.txt. Swagger is available at /docs while the
+server is running.
