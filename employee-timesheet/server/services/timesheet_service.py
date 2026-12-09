@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 from database.databasemanager import utc_now
 from dtos.auth_dto import MessageResponse
 from dtos.timesheet_dto import (
+    DailyEffortRequest,
     MonthlyTimesheetResponse,
     SubmitWeekRequest,
     SubmitWeekResponse,
@@ -50,6 +51,23 @@ def _validate_project_and_swon(
             detail="SWON/WON number does not match the selected project.",
         )
     return target_project
+
+
+def _validate_employee_assignment(
+    current_user: User,
+    project_id: int,
+) -> None:
+    assignment = current_user.employee_assignment
+    if assignment is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No project is assigned to this employee. Ask an Admin to assign one.",
+        )
+    if assignment.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Employees can only log time against their assigned project.",
+        )
 
 
 def _validate_daily_hours(
@@ -98,6 +116,8 @@ def create_timesheet(
     current_user: User,
     payload: TimesheetCreateRequest,
 ) -> TimesheetResponse:
+    if current_user.role == UserRole.EMPLOYEE.value:
+        _validate_employee_assignment(current_user, payload.project_id)
     project = _validate_project_and_swon(db, payload.project_id, payload.swon_won_number)
     _validate_daily_hours(db, current_user.id, payload.work_date, payload.worked_hours)
 
@@ -110,6 +130,47 @@ def create_timesheet(
         task=payload.task.strip(),
         worked_hours=payload.worked_hours,
         comments=payload.comments.strip() if payload.comments else None,
+        status=TimesheetStatus.DRAFT.value,
+    )
+    try:
+        db.add(entry)
+        db.commit()
+        db.refresh(entry)
+        return TimesheetResponse.model_validate(entry)
+    except Exception:
+        db.rollback()
+        raise
+
+
+def create_daily_effort(
+    db: Session,
+    current_user: User,
+    payload: DailyEffortRequest,
+    work_date: date | None = None,
+) -> TimesheetResponse:
+    assignment = current_user.employee_assignment
+    if assignment is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No project is assigned to this employee. Ask an Admin to assign one.",
+        )
+
+    project = _validate_project_and_swon(
+        db,
+        assignment.project_id,
+        assignment.project.swon_won_number,
+        project=assignment.project,
+    )
+    entry_date = work_date or date.today()
+    _validate_daily_hours(db, current_user.id, entry_date, payload.worked_hours)
+    entry = Timesheet(
+        employee=current_user,
+        project=project,
+        work_date=entry_date,
+        swon_won_number=project.swon_won_number,
+        is_billable=True,
+        task="Daily effort",
+        worked_hours=payload.worked_hours,
         status=TimesheetStatus.DRAFT.value,
     )
     try:
@@ -231,6 +292,8 @@ def update_timesheet(
     new_work_date = payload.work_date if payload.work_date is not None else entry.work_date
     new_hours = payload.worked_hours if payload.worked_hours is not None else entry.worked_hours
 
+    if current_user.role == UserRole.EMPLOYEE.value:
+        _validate_employee_assignment(current_user, new_project_id)
     _validate_project_and_swon(db, new_project_id, new_swon)
     _validate_daily_hours(
         db,

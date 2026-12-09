@@ -9,10 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from database.databasemanager import get_db_manager, init_db, utc_now
-from helpers.constants import ApprovalAction, TimesheetStatus, UserRole
+from helpers.constants import ApprovalAction, ProjectType, TimesheetStatus, UserRole
 from helpers.date_helper import get_week_bounds
 from helpers.security import hash_password
-from models import ApprovalHistory, Project, Timesheet, User
+from models import (
+    ApprovalHistory,
+    EmployeeProjectAssignment,
+    Project,
+    Timesheet,
+    User,
+)
 
 SEED_PASSWORD = "Password123!"
 
@@ -26,6 +32,8 @@ def _get_or_create_user(
 ) -> tuple[User, bool]:
     existing = db.scalar(select(User).where(User.email == email.lower()))
     if existing:
+        existing.role = role.value
+        existing.is_active = True
         return existing, False
 
     user = User(
@@ -46,17 +54,25 @@ def _get_or_create_project(
     project_name: str,
     project_code: str,
     swon_won_number: str,
+    project_type: ProjectType,
     description: str,
     project_manager: User,
 ) -> tuple[Project, bool]:
     existing = db.scalar(select(Project).where(Project.project_code == project_code))
     if existing:
+        existing.project_name = project_name
+        existing.swon_won_number = swon_won_number
+        existing.project_type = project_type.value
+        existing.description = description
+        existing.project_manager = project_manager
+        existing.is_active = True
         return existing, False
 
     project = Project(
         project_name=project_name,
         project_code=project_code,
         swon_won_number=swon_won_number,
+        project_type=project_type.value,
         description=description,
         project_manager=project_manager,
         is_active=True,
@@ -64,6 +80,20 @@ def _get_or_create_project(
     db.add(project)
     db.flush()
     return project, True
+
+
+def _ensure_employee_assignment(
+    db: Session,
+    employee: User,
+    project: Project,
+) -> None:
+    if employee.role != UserRole.EMPLOYEE.value:
+        return
+    assignment = db.get(EmployeeProjectAssignment, employee.id)
+    if assignment is None:
+        db.add(EmployeeProjectAssignment(employee=employee, project=project))
+    else:
+        assignment.project = project
 
 
 def _get_or_create_timesheet(
@@ -135,13 +165,28 @@ def seed_database(db: Session) -> dict[str, int]:
         email="emp2@example.com",
         role=UserRole.EMPLOYEE,
     )
-    created_counts["users"] = sum([admin_created, pm_created, emp1_created, emp2_created])
+    pm2, pm2_created = _get_or_create_user(
+        db,
+        name="Daniel Manager",
+        email="pm2@example.com",
+        role=UserRole.PROJECT_MANAGER,
+    )
+    emp3, emp3_created = _get_or_create_user(
+        db,
+        name="Maya Tester",
+        email="emp3@example.com",
+        role=UserRole.EMPLOYEE,
+    )
+    created_counts["users"] = sum(
+        [admin_created, pm_created, emp1_created, emp2_created, pm2_created, emp3_created]
+    )
 
     prj1, prj1_created = _get_or_create_project(
         db,
         project_name="Core Platform",
         project_code="PRJ-001",
         swon_won_number="SWON-1001",
+        project_type=ProjectType.DEVELOPMENT,
         description="Core backend API and services",
         project_manager=pm,
     )
@@ -150,10 +195,23 @@ def seed_database(db: Session) -> dict[str, int]:
         project_name="Internal Portal",
         project_code="PRJ-002",
         swon_won_number="WON-2002",
+        project_type=ProjectType.SUPPORT,
         description="Internal enterprise tooling",
         project_manager=pm,
     )
-    created_counts["projects"] = sum([prj1_created, prj2_created])
+    prj3, prj3_created = _get_or_create_project(
+        db,
+        project_name="Quality Assurance",
+        project_code="PRJ-003",
+        swon_won_number="WON-3003",
+        project_type=ProjectType.TESTING,
+        description="Automated and exploratory testing",
+        project_manager=pm2,
+    )
+    created_counts["projects"] = sum([prj1_created, prj2_created, prj3_created])
+    _ensure_employee_assignment(db, emp1, prj1)
+    _ensure_employee_assignment(db, emp2, prj2)
+    _ensure_employee_assignment(db, emp3, prj3)
 
     monday, _ = get_week_bounds(date.today())
     prev_monday = monday - timedelta(days=7)
@@ -186,7 +244,7 @@ def seed_database(db: Session) -> dict[str, int]:
         _get_or_create_timesheet(
             db,
             employee=emp1,
-            project=prj2,
+            project=prj1,
             work_date=monday + timedelta(days=1),
             is_billable=False,
             task="Internal documentation",
@@ -197,7 +255,7 @@ def seed_database(db: Session) -> dict[str, int]:
         _get_or_create_timesheet(
             db,
             employee=emp2,
-            project=prj1,
+            project=prj2,
             work_date=prev_monday,
             is_billable=True,
             task="Integration testing",
@@ -205,6 +263,18 @@ def seed_database(db: Session) -> dict[str, int]:
             comments="Submitted last week",
             status=TimesheetStatus.SUBMITTED,
             submitted_at=now - timedelta(days=7),
+        ),
+        _get_or_create_timesheet(
+            db,
+            employee=emp3,
+            project=prj3,
+            work_date=monday,
+            is_billable=True,
+            task="Execute quality assurance checks",
+            worked_hours=6.0,
+            comments="Awaiting manager review",
+            status=TimesheetStatus.SUBMITTED,
+            submitted_at=now,
         ),
     ]
     created_counts["timesheets"] = sum(created for _, created in seeded_timesheets)
@@ -244,6 +314,8 @@ def main() -> None:
         print("  - pm@example.com    (PROJECT_MANAGER)")
         print("  - emp@example.com   (EMPLOYEE)")
         print("  - emp2@example.com  (EMPLOYEE)")
+        print("  - pm2@example.com   (PROJECT_MANAGER)")
+        print("  - emp3@example.com  (EMPLOYEE)")
     except Exception:
         db.rollback()
         raise

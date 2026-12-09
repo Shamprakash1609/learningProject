@@ -141,24 +141,22 @@ def get_profile(current_user: User) -> UserResponse:
     return UserResponse.model_validate(current_user)
 
 
-def reset_password(db: Session, payload: ResetPasswordRequest) -> MessageResponse:
-    user = db.scalar(select(User).where(User.email == payload.email.lower()))
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User with this email was not found.",
-        )
-    if not user.is_active:
+def reset_password(
+    db: Session,
+    current_user: User,
+    payload: ResetPasswordRequest,
+) -> MessageResponse:
+    if payload.email.lower() != current_user.email.lower():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account is deactivated. Please contact an administrator.",
+            detail="You can only change your own password.",
         )
 
     try:
-        user.password_hash = hash_password(payload.new_password)
+        current_user.password_hash = hash_password(payload.new_password)
         db.execute(
             update(Token)
-            .where(Token.user_id == user.id, Token.is_revoked.is_(False))
+            .where(Token.user_id == current_user.id, Token.is_revoked.is_(False))
             .values(is_revoked=True)
         )
         db.commit()

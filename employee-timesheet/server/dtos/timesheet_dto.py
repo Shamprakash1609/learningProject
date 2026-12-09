@@ -14,6 +14,10 @@ class TimesheetCreateRequest(BaseModel):
     comments: str | None = Field(default=None, max_length=1000)
 
 
+class DailyEffortRequest(BaseModel):
+    worked_hours: float = Field(..., gt=0, le=MAX_DAILY_HOURS)
+
+
 class TimesheetUpdateRequest(BaseModel):
     project_id: int | None = Field(default=None, gt=0)
     work_date: date | None = None
@@ -44,6 +48,11 @@ class TimesheetResponse(BaseModel):
     submitted_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    employee_name: str
+    project_name: str
+    project_type: str
+    project_manager_id: int
+    project_manager_name: str
 
 
 class WeeklyTimesheetResponse(BaseModel):

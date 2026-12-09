@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from database.databasemanager import get_db
 from dtos.auth_dto import MessageResponse
 from dtos.timesheet_dto import (
+    DailyEffortRequest,
     MonthlyTimesheetResponse,
     SubmitWeekRequest,
     SubmitWeekResponse,
@@ -13,12 +14,31 @@ from dtos.timesheet_dto import (
     TimesheetUpdateRequest,
     WeeklyTimesheetResponse,
 )
-from helpers.constants import TimesheetStatus
-from middleware.auth_middleware import get_current_user
+from helpers.constants import TimesheetStatus, UserRole
+from middleware.auth_middleware import get_current_user, require_roles
 from models.user_model import User
 from services import timesheet_service
 
 router = APIRouter(prefix="/timesheets", tags=["Timesheets"])
+
+
+@router.post(
+    "/daily",
+    response_model=TimesheetResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_daily_effort(
+    payload: DailyEffortRequest,
+    work_date: date | None = Query(default=None),
+    current_user: User = Depends(require_roles(UserRole.EMPLOYEE)),
+    db: Session = Depends(get_db),
+):
+    return timesheet_service.create_daily_effort(
+        db,
+        current_user,
+        payload,
+        work_date=work_date,
+    )
 
 
 @router.post("/", response_model=TimesheetResponse, status_code=status.HTTP_201_CREATED)

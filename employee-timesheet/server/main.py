@@ -1,10 +1,10 @@
 import logging
 from contextlib import asynccontextmanager
+
+from database.databasemanager import init_db
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-
-from database.databasemanager import init_db
 from helpers.config import settings
 from routes import (
     approval_routes,

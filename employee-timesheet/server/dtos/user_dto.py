@@ -9,6 +9,7 @@ class UserCreateRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=128)
     role: UserRole = UserRole.EMPLOYEE
+    project_id: int | None = Field(default=None, gt=0)
 
 
 class UserUpdateRequest(BaseModel):
@@ -17,6 +18,17 @@ class UserUpdateRequest(BaseModel):
     password: str | None = Field(default=None, min_length=8, max_length=128)
     role: UserRole | None = None
     is_active: bool | None = None
+    project_id: int | None = Field(default=None, gt=0)
+
+
+class ProjectAssignmentResponse(BaseModel):
+    project_id: int
+    project_name: str
+    project_code: str
+    project_type: str
+    swon_won_number: str
+    project_manager_id: int
+    project_manager_name: str
 
 
 class UserResponse(BaseModel):
@@ -29,3 +41,4 @@ class UserResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    assignment: ProjectAssignmentResponse | None

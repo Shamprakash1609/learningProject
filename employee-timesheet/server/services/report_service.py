@@ -14,8 +14,9 @@ from dtos.report_dto import (
     ProjectSummaryItem,
 )
 from dtos.timesheet_dto import TimesheetResponse
-from helpers.constants import TimesheetStatus
+from helpers.constants import TimesheetStatus, UserRole
 from helpers.date_helper import get_month_bounds, get_week_bounds
+from models.employee_project_assignment_model import EmployeeProjectAssignment
 from models.project_model import Project
 from models.timesheet_model import Timesheet
 from models.user_model import User
@@ -355,41 +356,41 @@ def _compute_missing_timesheets(
     monday, sunday = get_week_bounds(week_start)
 
     assoc_stmt = (
-        select(Timesheet)
-        .options(joinedload(Timesheet.employee), joinedload(Timesheet.project))
+        select(User, Project)
+        .join(
+            EmployeeProjectAssignment,
+            EmployeeProjectAssignment.employee_id == User.id,
+        )
+        .join(Project, Project.id == EmployeeProjectAssignment.project_id)
         .where(
-            Timesheet.employee.has(User.is_active.is_(True)),
-            Timesheet.project.has(Project.is_active.is_(True)),
+            User.is_active.is_(True),
+            User.role == UserRole.EMPLOYEE.value,
+            Project.is_active.is_(True),
         )
     )
     if manager_id is not None:
-        assoc_stmt = assoc_stmt.where(
-            Timesheet.project.has(Project.project_manager_id == manager_id)
-        )
+        assoc_stmt = assoc_stmt.where(Project.project_manager_id == manager_id)
     if project_id is not None:
-        assoc_stmt = assoc_stmt.where(Timesheet.project_id == project_id)
+        assoc_stmt = assoc_stmt.where(Project.id == project_id)
 
-    associated_entries = db.scalars(
-        assoc_stmt.order_by(Timesheet.project_id.asc(), Timesheet.employee_id.asc())
+    assignments = db.execute(
+        assoc_stmt.order_by(Project.id.asc(), User.id.asc())
     ).all()
 
-    submitted_stmt = select(Timesheet.employee_id).where(
+    submitted_stmt = select(Timesheet.employee_id, Timesheet.project_id).where(
         Timesheet.work_date >= monday,
         Timesheet.work_date <= sunday,
         Timesheet.status != TimesheetStatus.DRAFT.value,
     )
-    if project_id is not None:
-        submitted_stmt = submitted_stmt.where(Timesheet.project_id == project_id)
-    submitted_employee_ids = set(db.scalars(submitted_stmt.distinct()).all())
+    submitted_pairs = set(db.execute(submitted_stmt.distinct()).all())
 
     missing_by_emp: dict[int, dict] = {}
     seen_pairs: set[tuple[int, int]] = set()
-    for ts in associated_entries:
-        emp = ts.employee
-        proj = ts.project
-        if emp.id in submitted_employee_ids or (emp.id, proj.id) in seen_pairs:
+    for emp, proj in assignments:
+        pair = (emp.id, proj.id)
+        if pair in submitted_pairs or pair in seen_pairs:
             continue
-        seen_pairs.add((emp.id, proj.id))
+        seen_pairs.add(pair)
         if emp.id not in missing_by_emp:
             missing_by_emp[emp.id] = {
                 "employee_id": emp.id,

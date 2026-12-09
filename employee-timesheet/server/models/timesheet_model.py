@@ -65,3 +65,23 @@ class Timesheet(Base):
         cascade="all, delete-orphan",
         order_by="ApprovalHistory.action_at",
     )
+
+    @property
+    def employee_name(self) -> str:
+        return self.employee.name
+
+    @property
+    def project_name(self) -> str:
+        return self.project.project_name
+
+    @property
+    def project_type(self) -> str:
+        return self.project.project_type
+
+    @property
+    def project_manager_id(self) -> int:
+        return self.project.project_manager_id
+
+    @property
+    def project_manager_name(self) -> str:
+        return self.project.project_manager.name

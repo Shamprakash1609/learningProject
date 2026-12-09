@@ -15,14 +15,14 @@ START HERE
 4. Send requests in the section order below. Some requests change passwords,
    tokens, or timesheet status, so do not run the examples out of order.
 
-Seed users: admin@example.com | pm@example.com | emp@example.com | emp2@example.com
+Seed users: admin@example.com | pm@example.com | emp@example.com |
+emp2@example.com | pm2@example.com | emp3@example.com
 Initial password: Password123! (only when each account is first created)
-Seeding does not reset existing passwords. In this guide, the employee password
-is changed to NewPassword123! before the employee login example. After doing
-that reset, Password123! will no longer work for emp@example.com.
+Seeding does not reset existing passwords. Sign in with the current credentials
+first; after login, the account owner can set a new password. That change
+revokes existing tokens, so log in again with the new password.
 If login returns "Invalid email or password," the account may already have a
-different password; use reset-password below to set one you know, then log in
-with that exact password. Rerunning the seed does not restore old passwords.
+different password; ask an Admin to set a temporary password.
 
 Postman setup
 -------------
@@ -31,18 +31,45 @@ Create these environment variables: `baseUrl`, `ADMIN_TOKEN`, `REFRESH_TOKEN`,
 `TEMP_TIMESHEET_ID`. Leave token and ID values blank initially.
 For protected requests, select Authorization -> Bearer Token and use the
 matching variable, such as `{{ADMIN_TOKEN}}`. For JSON bodies, select Body ->
-raw -> JSON. Auth login, refresh, and reset-password requests are public and do
-not need a bearer token.
+raw -> JSON. Login and refresh are public; profile, logout, and password changes
+require the signed-in account's access token.
 
-Seeding adds missing demo timesheets even if other timesheet rows already exist.
-It does not overwrite existing user or project records. On a fresh database,
-the seeded IDs are admin=1, PM=2, employee=3/4, project=1/2. If the database
-already has records, use the IDs returned by GET /api/v1/users/ and
-GET /api/v1/projects/ instead of assuming those IDs.
-On startup, a database from the older OTP version is migrated to remove legacy
-OTP-only token columns while preserving existing users, projects, and records.
-On a fresh seed, timesheet IDs 1, 2, 3, and 4 are respectively SUBMITTED,
-APPROVED, DRAFT, and SUBMITTED. Use IDs returned by the API in a non-empty DB.
+Seeding creates any missing demo users, projects, timesheets, and approval
+records without duplicating them. It preserves existing user passwords and
+restores the demo accounts' expected roles/active status. It ensures the demo
+projects are active and have their seeded project types and managers:
+PRJ-001 / Development / SWON-1001 / Priya Manager,
+PRJ-002 / Support / WON-2002 / Priya Manager, and
+PRJ-003 / Testing / WON-3003 / Daniel Manager. Employees are assigned to those
+projects respectively: emp@example.com, emp2@example.com, and emp3@example.com.
+On a fresh database, the seeded IDs are admin=1, PM=2, employees=3/4,
+second PM=5, third employee=6, and projects=1/2/3. If the database already has
+records, use IDs returned by GET /api/v1/users/ and GET /api/v1/projects/.
+
+On startup, old databases are migrated to remove legacy OTP-only token
+columns, add project_type, and create employee_project_assignments. Existing
+employees with timesheet history on exactly one active project are assigned to
+that project automatically. Employees with no project history or history on
+multiple projects are deliberately left unassigned; an Admin must assign them
+with PUT /api/v1/users/{user_id} before they can create new entries.
+On a fresh seed, timesheet IDs 1 through 5 are respectively SUBMITTED,
+APPROVED, DRAFT, SUBMITTED, and SUBMITTED. Use IDs returned by the API in a
+non-empty DB.
+
+Assignment and response data
+----------------------------
+An employee has one current project assignment. The project is the source of
+the employee's SWON/WON number, project name, project type, and manager; these
+values are returned in the employee's `assignment` object and are not separate
+editable employee fields. Project types are `Development`, `Support`,
+`Testing`, or `Other`. Timesheet responses include employee name, project name,
+project type, SWON/WON number, and assigned manager details.
+
+Role boundaries are enforced by the API: Admin manages users and projects;
+employees see their own timesheets and assigned project; Project Managers see
+their projects, assigned employees, and approval queue. Only the assigned
+Project Manager can approve/reject a submitted entry, and managers cannot
+approve their own timesheets.
 
 Copy a `curl` command -> Postman -> Import -> Raw text. Replace angle-bracket
 token placeholders with the matching Postman variable. After each login or
@@ -92,13 +119,21 @@ Run this after all other requests that use ADMIN_TOKEN.
 curl -X GET http://127.0.0.1:8000/api/v1/auth/profile \
   -H "Authorization: Bearer <ADMIN_TOKEN>"
 
-[POST] /api/v1/auth/reset-password  (Public) - Set a new password using the account email
-This demo endpoint does not verify ownership of the email address. Do not expose it in production without an ownership check.
+Log in as the employee with the current password and save the returned access
+token as EMPLOYEE_TOKEN before changing that employee's password:
+curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"emp@example.com","password":"Password123!"}'
+
+[POST] /api/v1/auth/reset-password  (Auth) - Set a new password for the signed-in account
+The email must match the authenticated account. A successful change revokes all
+existing tokens for that account; sign in again with the new password.
 curl -X POST http://127.0.0.1:8000/api/v1/auth/reset-password \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"email":"emp@example.com","new_password":"NewPassword123!"}'
-This changes the employee password and revokes any existing employee tokens.
-From this point on, do not use Password123! for emp@example.com.
+Requests without a valid access token return 401; an email that differs from the
+signed-in account returns 403.
 
 Log in with the new password and save access_token as EMPLOYEE_TOKEN:
 curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
@@ -114,11 +149,20 @@ request conflicts with the current timesheet state or its validation rules.
 ---------------------------------------------------------------
 3. USERS (/api/v1/users)
 ---------------------------------------------------------------
-[POST] /api/v1/users/  (ADMIN) - Create user
+[POST] /api/v1/users/  (ADMIN) - Create a Project Manager/Admin, or an assigned employee
+Create the project and its manager first. An employee request must include
+`project_id`; the SWON/WON, project type, and manager are derived from that
+project. Project Manager and Admin requests do not include `project_id`.
 curl -X POST http://127.0.0.1:8000/api/v1/users/ \
   -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
-  -d '{"name":"Rahul Dev","email":"rahul@example.com","password":"Password123!","role":"EMPLOYEE"}'
+  -d '{"name":"Rahul Dev","email":"rahul@example.com","password":"Password123!","role":"EMPLOYEE","project_id":1}'
 If you repeat this request, use a unique email address.
+Employee response includes:
+`assignment: {project_id, project_name, project_code, project_type,
+swon_won_number, project_manager_id, project_manager_name}`.
+The Admin UI lists active projects and submits the selected `project_id` when
+creating or reassigning an employee. The project remains the source of the
+employee's project name, type, SWON/WON number, and assigned manager.
 
 [GET] /api/v1/users/  (ADMIN) - List users (optional: ?is_active=true&role=EMPLOYEE)
 curl -X GET "http://127.0.0.1:8000/api/v1/users/?skip=0&limit=50" \
@@ -128,11 +172,21 @@ curl -X GET "http://127.0.0.1:8000/api/v1/users/?skip=0&limit=50" \
 curl -X GET http://127.0.0.1:8000/api/v1/users/2 \
   -H "Authorization: Bearer <ADMIN_TOKEN>"
 
-[PUT] /api/v1/users/{user_id}  (ADMIN) - Update user details or role
+[PUT] /api/v1/users/{user_id}  (ADMIN) - Update user details, role, or employee assignment
 curl -X PUT http://127.0.0.1:8000/api/v1/users/2 \
   -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
   -d '{"name":"Rahul Updated","role":"PROJECT_MANAGER"}'
-This updates the PM display name on a fresh seed.
+To change an employee's current project, send `{"project_id":2}`. The new
+project must be active and have an active Project Manager. A user changing
+from another role to EMPLOYEE must be assigned a project in the same request.
+Reassign a Project Manager's active projects before changing or deactivating
+that manager.
+Example reassignment:
+curl -X PUT http://127.0.0.1:8000/api/v1/users/4 \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"project_id":3}'
+The response's `assignment` object returns the selected project's name, type,
+SWON/WON number, and manager details.
 
 [PATCH] /api/v1/users/{user_id}/deactivate  (ADMIN) - Deactivate user & revoke tokens
 curl -X PATCH http://127.0.0.1:8000/api/v1/users/4/deactivate \
@@ -146,33 +200,39 @@ These examples use emp2@example.com on a fresh seed, not the PM account.
 ---------------------------------------------------------------
 4. PROJECTS (/api/v1/projects)
 ---------------------------------------------------------------
-[POST] /api/v1/projects/  (ADMIN) - Create project (project_manager_id must be PROJECT_MANAGER)
+[POST] /api/v1/projects/  (ADMIN) - Create project (manager must be active PROJECT_MANAGER)
 curl -X POST http://127.0.0.1:8000/api/v1/projects/ \
   -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
-  -d '{"project_name":"Postman Test Project","project_code":"PRJ-POSTMAN-01","swon_won_number":"SWON-POSTMAN-01","description":"Backend API","project_manager_id":2}'
+  -d '{"project_name":"Postman Test Project","project_code":"PRJ-POSTMAN-01","swon_won_number":"SWON-POSTMAN-01","project_type":"Development","description":"Backend API","project_manager_id":2}'
 To repeat this request, use a unique project_code and swon_won_number.
+`project_type` may be `Development`, `Support`, `Testing`, or `Other`; it
+defaults to `Development` when omitted. Project responses include
+`project_manager_name`.
 
-[GET] /api/v1/projects/  (Auth) - List projects (Admin sees all; others see active)
+[GET] /api/v1/projects/  (Auth) - List projects (Admin: all; PM: managed; employee: assigned)
 curl -X GET http://127.0.0.1:8000/api/v1/projects/ \
   -H "Authorization: Bearer <PM_TOKEN>"
+For the Admin employee form, request only assignable active projects:
+curl -X GET "http://127.0.0.1:8000/api/v1/projects/?is_active=true&limit=500" \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
 
-[GET] /api/v1/projects/{project_id}  (Auth) - Get project by ID
+[GET] /api/v1/projects/{project_id}  (Auth) - Get an accessible project
 curl -X GET http://127.0.0.1:8000/api/v1/projects/1 \
   -H "Authorization: Bearer <PM_TOKEN>"
 
 [PUT] /api/v1/projects/{project_id}  (ADMIN) - Update project or reassign manager
-curl -X PUT http://127.0.0.1:8000/api/v1/projects/3 \
+curl -X PUT http://127.0.0.1:8000/api/v1/projects/4 \
   -H "Authorization: Bearer <ADMIN_TOKEN>" -H "Content-Type: application/json" \
   -d '{"project_name":"Postman Test Project v2"}'
-On a fresh seed, POST /api/v1/projects/ creates project ID 3. Use its returned
+On a fresh seed, POST /api/v1/projects/ creates project ID 4. Use its returned
 id instead if your database is not fresh.
 
-[GET] /api/v1/projects/{project_id}/employees  (ADMIN / Assigned PM) - List employees on project
+[GET] /api/v1/projects/{project_id}/employees  (ADMIN / Assigned PM) - List assigned employees, including employees with no timesheets yet
 curl -X GET http://127.0.0.1:8000/api/v1/projects/1/employees \
   -H "Authorization: Bearer <PM_TOKEN>"
 
 [PATCH] /api/v1/projects/{project_id}/deactivate  (ADMIN) - Deactivate project
-curl -X PATCH http://127.0.0.1:8000/api/v1/projects/3/deactivate \
+curl -X PATCH http://127.0.0.1:8000/api/v1/projects/4/deactivate \
   -H "Authorization: Bearer <ADMIN_TOKEN>"
 Run after creating the new project. This leaves seeded project 1 active for
 the timesheet examples below.
@@ -180,43 +240,82 @@ the timesheet examples below.
 ---------------------------------------------------------------
 5. TIMESHEETS (/api/v1/timesheets)
 ---------------------------------------------------------------
-[POST] /api/v1/timesheets/  (Auth) - Create DRAFT entry (hours: >0 and <=24; SWON must match project)
+[POST] /api/v1/timesheets/daily  (EMPLOYEE) - Create a DRAFT daily effort using the assigned project
+The only required body field is `worked_hours`. Omit `work_date` to use today;
+the optional query parameter is useful for entering a past date while testing.
+The response contains the preassigned project and manager details.
+curl -X POST "http://127.0.0.1:8000/api/v1/timesheets/daily?work_date=2026-12-10" \
+  -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"worked_hours":8.0}'
+This creates a DRAFT entry with task `Daily effort`. Submit the week below to
+send it to the Project Manager assigned to the employee's project.
+On a fresh seed this normally creates timesheet ID 6 because ID 5 is the
+seeded Quality Assurance submission. Save the returned `id`
+as `TIMESHEET_ID`; use that value rather than assuming an ID in an existing DB.
+Example response:
+{
+  "id": 6,
+  "employee_id": 3,
+  "project_id": 1,
+  "work_date": "2026-12-10",
+  "swon_won_number": "SWON-1001",
+  "is_billable": true,
+  "task": "Daily effort",
+  "worked_hours": 8.0,
+  "comments": null,
+  "status": "DRAFT",
+  "submitted_at": null,
+  "employee_name": "Rahul Employee",
+  "project_name": "Core Platform",
+  "project_type": "Development",
+  "project_manager_id": 2,
+  "project_manager_name": "Priya Manager"
+}
+The response also includes `created_at` and `updated_at` timestamps.
+
+[POST] /api/v1/timesheets/  (Auth) - Create a detailed DRAFT entry (hours: >0 and <=24; SWON must match project)
+This compatibility endpoint still accepts project/task details. Employees may
+use only their currently assigned project; `/daily` is the recommended
+hours-only workflow. To test this endpoint instead of `/daily`, use:
 curl -X POST http://127.0.0.1:8000/api/v1/timesheets/ \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
   -d '{"project_id":1,"work_date":"2026-12-10","swon_won_number":"SWON-1001","is_billable":true,"task":"API dev","worked_hours":8.0,"comments":"Day 1"}'
-On a fresh seed this creates timesheet ID 5. Use the id from the response if
-your database already contains records.
+Use the returned `id` for subsequent requests. Do not create both entries for
+the same day unless you intend to log separate work records.
 
 [GET] /api/v1/timesheets/  (Auth) - List entries (?start_date=2026-12-01&end_date=2026-12-31&project_id=1&status=DRAFT)
 curl -X GET "http://127.0.0.1:8000/api/v1/timesheets/?start_date=2026-12-01&end_date=2026-12-31" \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
 
-[GET] /api/v1/timesheets/weekly  (Auth) - Get Monday-Sunday entries (?week_start=2026-12-07)
+[GET] /api/v1/timesheets/weekly  (Auth) - Get Monday-Sunday entries and total hours (?week_start=2026-12-07)
 curl -X GET "http://127.0.0.1:8000/api/v1/timesheets/weekly?week_start=2026-12-07" \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
 
-[GET] /api/v1/timesheets/monthly  (Auth) - Get monthly entries (?year=2026&month=12)
+[GET] /api/v1/timesheets/monthly  (Auth) - Get monthly calendar entries and total hours (?year=2026&month=12)
 curl -X GET "http://127.0.0.1:8000/api/v1/timesheets/monthly?year=2026&month=12" \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
+The monthly response provides year/month, total_hours, and each entry's date,
+hours, status, project, project type, SWON/WON, and manager. Use `work_date` to
+place entries on the calendar; the weekly response provides the Monday-Sunday
+range and total for that week.
 
 [GET] /api/v1/timesheets/{timesheet_id}  (Owner / Assigned PM / ADMIN) - Get entry by ID
-curl -X GET http://127.0.0.1:8000/api/v1/timesheets/5 \
+curl -X GET http://127.0.0.1:8000/api/v1/timesheets/{{TIMESHEET_ID}} \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
 
 [PUT] /api/v1/timesheets/{timesheet_id}  (Owner) - Update DRAFT or REJECTED entry
-Update timesheet 5 while it is still DRAFT:
-curl -X PUT http://127.0.0.1:8000/api/v1/timesheets/5 \
+Update the entry while it is still DRAFT:
+curl -X PUT http://127.0.0.1:8000/api/v1/timesheets/{{TIMESHEET_ID}} \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
-  -d '{"task":"Updated API task","worked_hours":7.5}'
+  -d '{"worked_hours":7.5}'
 
 [DELETE] /api/v1/timesheets/{timesheet_id}  (Owner) - Delete DRAFT entry
-First create a second draft with POST /api/v1/timesheets/ using a different
-work_date, then delete its returned id while it is still DRAFT:
-curl -X POST http://127.0.0.1:8000/api/v1/timesheets/ \
+Create a temporary daily draft on another date, save its `id` as
+`TEMP_TIMESHEET_ID`, then delete it while it is still DRAFT:
+curl -X POST "http://127.0.0.1:8000/api/v1/timesheets/daily?work_date=2026-12-11" \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
-  -d '{"project_id":1,"work_date":"2026-12-11","swon_won_number":"SWON-1001","is_billable":false,"task":"Temporary draft","worked_hours":2.0}'
-On a fresh seed the created row is ID 6:
-curl -X DELETE http://127.0.0.1:8000/api/v1/timesheets/6 \
+  -d '{"worked_hours":2.0}'
+curl -X DELETE http://127.0.0.1:8000/api/v1/timesheets/{{TEMP_TIMESHEET_ID}} \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
 
 [POST] /api/v1/timesheets/submit-week  (Auth) - Submit all DRAFT/REJECTED entries for a week
@@ -238,19 +337,21 @@ curl -X GET http://127.0.0.1:8000/api/v1/approvals/pending \
   -H "Authorization: Bearer <PM_TOKEN>"
 
 [GET] /api/v1/approvals/{timesheet_id}  (Owner / Assigned PM / ADMIN) - Timesheet + approval history
-curl -X GET http://127.0.0.1:8000/api/v1/approvals/5 \
+The response includes employee, project, project type, SWON/WON, manager, and
+approval history details.
+curl -X GET http://127.0.0.1:8000/api/v1/approvals/{{TIMESHEET_ID}} \
   -H "Authorization: Bearer <PM_TOKEN>"
 
 [POST] /api/v1/approvals/{timesheet_id}/approve  (Assigned PM, not self) - Approve SUBMITTED entry
-First reject and then edit and resubmit timesheet 5 using EMPLOYEE_TOKEN:
+First reject and then edit and resubmit the submitted entry using EMPLOYEE_TOKEN:
 
 [POST] /api/v1/approvals/{timesheet_id}/reject  (Assigned PM, not self) - Reject SUBMITTED entry (comments required)
-curl -X POST http://127.0.0.1:8000/api/v1/approvals/5/reject \
+curl -X POST http://127.0.0.1:8000/api/v1/approvals/{{TIMESHEET_ID}}/reject \
   -H "Authorization: Bearer <PM_TOKEN>" -H "Content-Type: application/json" \
   -d '{"comments":"Please clarify task details"}'
 
 After rejection, the owner can edit the entry and submit the week again:
-curl -X PUT http://127.0.0.1:8000/api/v1/timesheets/5 \
+curl -X PUT http://127.0.0.1:8000/api/v1/timesheets/{{TIMESHEET_ID}} \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>" -H "Content-Type: application/json" \
   -d '{"task":"Updated after manager feedback"}'
 
@@ -259,12 +360,12 @@ curl -X POST http://127.0.0.1:8000/api/v1/timesheets/submit-week \
   -d '{"week_start":"2026-12-07"}'
 
 Now the resubmitted entry is SUBMITTED and can be approved:
-curl -X POST http://127.0.0.1:8000/api/v1/approvals/5/approve \
+curl -X POST http://127.0.0.1:8000/api/v1/approvals/{{TIMESHEET_ID}}/approve \
   -H "Authorization: Bearer <PM_TOKEN>" -H "Content-Type: application/json" \
   -d '{"comments":"Approved"}'
 
 [GET] /api/v1/approvals/{timesheet_id}/history  (Owner / Assigned PM / ADMIN) - Approval audit history
-curl -X GET http://127.0.0.1:8000/api/v1/approvals/5/history \
+curl -X GET http://127.0.0.1:8000/api/v1/approvals/{{TIMESHEET_ID}}/history \
   -H "Authorization: Bearer <EMPLOYEE_TOKEN>"
 
 ---------------------------------------------------------------

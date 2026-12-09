@@ -2,6 +2,7 @@ from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, T
 from sqlalchemy.orm import relationship
 
 from database.databasemanager import Base, utc_now
+from helpers.constants import ProjectType
 
 
 class Project(Base):
@@ -13,6 +14,12 @@ class Project(Base):
     project_name = Column(String(150), nullable=False)
     project_code = Column(String(50), unique=True, index=True, nullable=False)
     swon_won_number = Column(String(50), nullable=False)
+    project_type = Column(
+        String(30),
+        nullable=False,
+        default=ProjectType.DEVELOPMENT.value,
+        server_default=ProjectType.DEVELOPMENT.value,
+    )
     description = Column(Text, nullable=True)
     project_manager_id = Column(
         Integer,
@@ -34,3 +41,11 @@ class Project(Base):
         "Timesheet",
         back_populates="project",
     )
+    employee_assignments = relationship(
+        "EmployeeProjectAssignment",
+        back_populates="project",
+    )
+
+    @property
+    def project_manager_name(self) -> str:
+        return self.project_manager.name

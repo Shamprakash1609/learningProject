@@ -1,6 +1,6 @@
 from helpers.constants import UserRole
 from models.project_model import Project
-from tests.conftest import create_test_user
+from tests.conftest import assign_employee_to_project, create_test_user
 
 
 def _login_headers(client, email: str, password: str = "Password123!") -> dict[str, str]:
@@ -14,6 +14,12 @@ def test_employee_manager_admin_reports_and_missing_timesheets(client, db_sessio
     pm = create_test_user(db_session, name="PM", email="pm_rep@example.com", role=UserRole.PROJECT_MANAGER)
     emp1 = create_test_user(db_session, name="Emp1", email="emp1_rep@example.com", role=UserRole.EMPLOYEE)
     emp2 = create_test_user(db_session, name="Emp2", email="emp2_rep@example.com", role=UserRole.EMPLOYEE)
+    emp3 = create_test_user(
+        db_session,
+        name="Newly Assigned Employee",
+        email="emp3_rep@example.com",
+        role=UserRole.EMPLOYEE,
+    )
     # emp_unassigned has no project association and must NOT be flagged as missing
     emp_unassigned = create_test_user(
         db_session, name="Bench", email="bench@example.com", role=UserRole.EMPLOYEE
@@ -29,13 +35,16 @@ def test_employee_manager_admin_reports_and_missing_timesheets(client, db_sessio
     db_session.add(project)
     db_session.commit()
     db_session.refresh(project)
+    assign_employee_to_project(db_session, emp1, project)
+    assign_employee_to_project(db_session, emp2, project)
+    assign_employee_to_project(db_session, emp3, project)
 
     admin_headers = _login_headers(client, admin.email)
     pm_headers = _login_headers(client, pm.email)
     emp1_headers = _login_headers(client, emp1.email)
     emp2_headers = _login_headers(client, emp2.email)
 
-    # Week 1 (2026-11-30): Both emp1 and emp2 log and submit -> both associated with project
+    # Week 1 (2026-11-30): Two employees submit; an assigned employee with no entries is missing.
     for hdr in (emp1_headers, emp2_headers):
         client.post(
             "/api/v1/timesheets/",
@@ -142,6 +151,7 @@ def test_employee_manager_admin_reports_and_missing_timesheets(client, db_sessio
     missing_ids = [m["employee_id"] for m in pm_missing.json()["missing_employees"]]
     assert emp2.id in missing_ids
     assert emp1.id not in missing_ids
+    assert emp3.id in missing_ids
     assert emp_unassigned.id not in missing_ids
 
     # Admin overview, missing timesheets, pending approvals
@@ -157,8 +167,12 @@ def test_employee_manager_admin_reports_and_missing_timesheets(client, db_sessio
         headers=admin_headers,
     )
     assert adm_missing.status_code == 200
-    assert adm_missing.json()["missing_count"] == 1
-    assert adm_missing.json()["missing_employees"][0]["employee_id"] == emp2.id
+    assert adm_missing.json()["missing_count"] == 2
+    admin_missing_ids = {
+        employee["employee_id"]
+        for employee in adm_missing.json()["missing_employees"]
+    }
+    assert admin_missing_ids == {emp2.id, emp3.id}
 
     adm_pending = client.get("/api/v1/reports/admin/pending-approvals", headers=admin_headers)
     assert adm_pending.status_code == 200

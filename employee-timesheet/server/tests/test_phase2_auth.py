@@ -159,18 +159,29 @@ def test_refresh_token_rotation(client, db_session):
 def test_reset_password_with_email_and_new_password(client, db_session):
     create_test_user(db_session, name="Frank", email="frank@example.com", password="OldPassword1!")
 
-    # Login first to verify old tokens get invalidated upon password reset
     old_login = client.post(
         "/api/v1/auth/login",
         json={"email": "frank@example.com", "password": "OldPassword1!"},
     ).json()
 
+    payload = {
+        "email": "frank@example.com",
+        "new_password": "NewPassword2!",
+    }
+    assert client.post("/api/v1/auth/reset-password", json=payload).status_code == 401
+
+    old_headers = {"Authorization": f"Bearer {old_login['access_token']}"}
+    another_account = client.post(
+        "/api/v1/auth/reset-password",
+        headers=old_headers,
+        json={"email": "other@example.com", "new_password": "NewPassword2!"},
+    )
+    assert another_account.status_code == 403
+
     reset_resp = client.post(
         "/api/v1/auth/reset-password",
-        json={
-            "email": "frank@example.com",
-            "new_password": "NewPassword2!",
-        },
+        headers=old_headers,
+        json=payload,
     )
     assert reset_resp.status_code == 200, reset_resp.text
 
@@ -203,5 +214,5 @@ def test_reset_password_with_email_and_new_password(client, db_session):
             "/api/v1/auth/reset-password",
             json={"email": "missing@example.com", "new_password": "NewPassword2!"},
         ).status_code
-        == 404
+        == 401
     )

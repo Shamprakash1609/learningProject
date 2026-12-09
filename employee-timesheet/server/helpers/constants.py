@@ -19,5 +19,12 @@ class ApprovalAction(str, Enum):
     REJECTED = "REJECTED"
 
 
+class ProjectType(str, Enum):
+    DEVELOPMENT = "Development"
+    SUPPORT = "Support"
+    TESTING = "Testing"
+    OTHER = "Other"
+
+
 MAX_DAILY_HOURS = 24.0
 MAX_WEEKLY_HOURS = 84.0

@@ -1,6 +1,3 @@
-from fastapi import APIRouter, Depends, Request, status
-from sqlalchemy.orm import Session
-
 from database.databasemanager import get_db
 from dtos.auth_dto import (
     LoginRequest,
@@ -10,9 +7,11 @@ from dtos.auth_dto import (
     ResetPasswordRequest,
 )
 from dtos.user_dto import UserResponse
+from fastapi import APIRouter, Depends, Request, status
 from middleware.auth_middleware import get_current_user
 from models.user_model import User
 from services import auth_service
+from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -42,5 +41,9 @@ def get_profile(current_user: User = Depends(get_current_user)):
 
 
 @router.post("/reset-password", response_model=MessageResponse, status_code=status.HTTP_200_OK)
-def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
-    return auth_service.reset_password(db, payload)
+def reset_password(
+    payload: ResetPasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return auth_service.reset_password(db, current_user, payload)

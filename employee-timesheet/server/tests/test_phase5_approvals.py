@@ -1,6 +1,6 @@
 from helpers.constants import UserRole
 from models.project_model import Project
-from tests.conftest import create_test_user
+from tests.conftest import assign_employee_to_project, create_test_user
 
 
 def _login_headers(client, email: str, password: str = "Password123!") -> dict[str, str]:
@@ -29,6 +29,7 @@ def test_approval_rejection_resubmission_and_history(client, db_session):
     other_pm = create_test_user(db_session, name="OtherPM", email="otherpm_ap@example.com", role=UserRole.PROJECT_MANAGER)
     emp = create_test_user(db_session, name="Emp", email="emp_ap@example.com", role=UserRole.EMPLOYEE)
     project = _create_project(db_session, pm)
+    assign_employee_to_project(db_session, emp, project)
 
     admin_headers = _login_headers(client, admin.email)
     pm_headers = _login_headers(client, pm.email)

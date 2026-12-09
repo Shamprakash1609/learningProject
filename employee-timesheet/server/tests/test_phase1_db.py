@@ -6,7 +6,14 @@ from sqlalchemy.exc import IntegrityError
 from database.databasemanager import DatabaseManager, get_db_manager, utc_now
 from database.seed import seed_database
 from helpers.constants import ApprovalAction, TimesheetStatus, UserRole
-from models import ApprovalHistory, Project, Timesheet, Token, User
+from models import (
+    ApprovalHistory,
+    EmployeeProjectAssignment,
+    Project,
+    Timesheet,
+    Token,
+    User,
+)
 
 
 @pytest.fixture()
@@ -26,7 +33,106 @@ def test_tables_created(test_db):
     manager, _ = test_db
     inspector = inspect(manager.engine)
     table_names = set(inspector.get_table_names())
-    assert table_names == {"users", "tokens", "projects", "timesheets", "approval_history"}
+    assert table_names == {
+        "users",
+        "tokens",
+        "projects",
+        "timesheets",
+        "approval_history",
+        "employee_project_assignments",
+    }
+
+
+def test_existing_schema_migration_adds_project_type_and_backfills_single_project_assignments(test_db):
+    manager, db = test_db
+    pm = User(
+        name="Migration Manager",
+        email="migration-pm@example.com",
+        password_hash="hashed_pw",
+        role=UserRole.PROJECT_MANAGER.value,
+    )
+    employee = User(
+        name="Migration Employee",
+        email="migration-emp@example.com",
+        password_hash="hashed_pw",
+        role=UserRole.EMPLOYEE.value,
+    )
+    multi_project_employee = User(
+        name="Multi Project Employee",
+        email="migration-multi@example.com",
+        password_hash="hashed_pw",
+        role=UserRole.EMPLOYEE.value,
+    )
+    db.add_all([pm, employee, multi_project_employee])
+    db.flush()
+    project = Project(
+        project_name="Migration Project",
+        project_code="MIG-001",
+        swon_won_number="SWON-MIG",
+        project_manager_id=pm.id,
+    )
+    second_project = Project(
+        project_name="Second Migration Project",
+        project_code="MIG-002",
+        swon_won_number="SWON-MIG-2",
+        project_manager_id=pm.id,
+    )
+    db.add_all([project, second_project])
+    db.flush()
+    db.add_all(
+        [
+            Timesheet(
+                employee_id=employee.id,
+                project_id=project.id,
+                work_date=date(2026, 12, 7),
+                swon_won_number=project.swon_won_number,
+                task="Single project history",
+                worked_hours=4.0,
+            ),
+            Timesheet(
+                employee_id=multi_project_employee.id,
+                project_id=project.id,
+                work_date=date(2026, 12, 7),
+                swon_won_number=project.swon_won_number,
+                task="First project history",
+                worked_hours=4.0,
+            ),
+            Timesheet(
+                employee_id=multi_project_employee.id,
+                project_id=second_project.id,
+                work_date=date(2026, 12, 8),
+                swon_won_number=second_project.swon_won_number,
+                task="Second project history",
+                worked_hours=4.0,
+            ),
+        ]
+    )
+    db.commit()
+    employee_id = employee.id
+    multi_project_employee_id = multi_project_employee.id
+    project_id = project.id
+    db.close()
+
+    with manager.engine.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE employee_project_assignments")
+        connection.exec_driver_sql("ALTER TABLE projects DROP COLUMN project_type")
+
+    manager.create_tables()
+    migrated_db = manager.get_session()
+    try:
+        columns = {
+            column["name"]
+            for column in inspect(manager.engine).get_columns("projects")
+        }
+        assert "project_type" in columns
+        assert migrated_db.get(Project, project_id).project_type == "Development"
+        assert (
+            migrated_db.get(EmployeeProjectAssignment, employee_id).project_id
+            == project_id
+        )
+        assert migrated_db.get(EmployeeProjectAssignment, multi_project_employee_id) is None
+    finally:
+        migrated_db.close()
 
 
 def test_legacy_otp_columns_are_removed_without_losing_tokens(test_db):
@@ -205,10 +311,42 @@ def test_singleton_database_manager():
 def test_seed_database_idempotent(test_db):
     _, db = test_db
     first = seed_database(db)
-    assert first == {"users": 4, "projects": 2, "timesheets": 4, "approvals": 1}
+    assert first == {"users": 6, "projects": 3, "timesheets": 5, "approvals": 1}
+    emp1 = db.query(User).filter_by(email="emp@example.com").one()
+    emp2 = db.query(User).filter_by(email="emp2@example.com").one()
+    emp3 = db.query(User).filter_by(email="emp3@example.com").one()
+    project1 = db.query(Project).filter_by(project_code="PRJ-001").one()
+    project2 = db.query(Project).filter_by(project_code="PRJ-002").one()
+    project3 = db.query(Project).filter_by(project_code="PRJ-003").one()
+    assert emp1.employee_assignment.project_id == project1.id
+    assert emp2.employee_assignment.project_id == project2.id
+    assert emp3.employee_assignment.project_id == project3.id
+    assert project1.project_type == "Development"
+    assert project2.project_type == "Support"
+    assert project3.project_type == "Testing"
+
+    admin = db.query(User).filter_by(email="admin@example.com").one()
+    pm = db.query(User).filter_by(email="pm@example.com").one()
+    emp2.role = UserRole.ADMIN.value
+    emp2.is_active = False
+    project2.project_manager = admin
+    project2.swon_won_number = "WRONG-WON"
+    project2.project_type = "Development"
+    project2.description = "Incorrect seeded description"
+    project2.is_active = False
+    db.commit()
 
     second = seed_database(db)
     assert second == {"users": 0, "projects": 0, "timesheets": 0, "approvals": 0}
+    assert emp2.role == UserRole.EMPLOYEE.value
+    assert emp2.is_active is True
+    assert emp2.employee_assignment.project_id == project2.id
+    assert project2.project_manager_id == pm.id
+    assert project2.swon_won_number == "WON-2002"
+    assert project2.project_type == "Support"
+    assert project2.description == "Internal enterprise tooling"
+    assert project2.is_active is True
+    assert seed_database(db) == {"users": 0, "projects": 0, "timesheets": 0, "approvals": 0}
 
 
 def test_seed_database_fills_missing_samples_with_existing_timesheets(test_db):
@@ -241,7 +379,7 @@ def test_seed_database_fills_missing_samples_with_existing_timesheets(test_db):
 
     counts = seed_database(db)
     assert counts == {"users": 0, "projects": 0, "timesheets": 1, "approvals": 1}
-    assert db.query(Timesheet).count() == 5
+    assert db.query(Timesheet).count() == 6
     assert seed_database(db) == {"users": 0, "projects": 0, "timesheets": 0, "approvals": 0}
 
 

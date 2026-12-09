@@ -35,6 +35,7 @@ def test_openapi_docs_and_all_expected_routes(client):
         "/api/v1/projects/{project_id}/deactivate",
         "/api/v1/projects/{project_id}/employees",
         "/api/v1/timesheets/",
+        "/api/v1/timesheets/daily",
         "/api/v1/timesheets/{timesheet_id}",
         "/api/v1/timesheets/weekly",
         "/api/v1/timesheets/monthly",
@@ -72,17 +73,6 @@ def test_end_to_end_enterprise_workflow(client, db_session):
             "role": "PROJECT_MANAGER",
         },
     ).json()
-    emp_user = client.post(
-        "/api/v1/users/",
-        headers=admin_hdr,
-        json={
-            "name": "Rahul Dev",
-            "email": "rahul.dev@example.com",
-            "password": "Password123!",
-            "role": "EMPLOYEE",
-        },
-    ).json()
-
     prj1 = client.post(
         "/api/v1/projects/",
         headers=admin_hdr,
@@ -90,6 +80,7 @@ def test_end_to_end_enterprise_workflow(client, db_session):
             "project_name": "Core Banking",
             "project_code": "PRJ-CB-01",
             "swon_won_number": "SWON-CB-01",
+            "project_type": "Development",
             "project_manager_id": pm_user["id"],
         },
     ).json()
@@ -100,7 +91,19 @@ def test_end_to_end_enterprise_workflow(client, db_session):
             "project_name": "Internal Tooling",
             "project_code": "PRJ-IT-02",
             "swon_won_number": "WON-IT-02",
+            "project_type": "Testing",
             "project_manager_id": pm_user["id"],
+        },
+    ).json()
+    emp_user = client.post(
+        "/api/v1/users/",
+        headers=admin_hdr,
+        json={
+            "name": "Rahul Dev",
+            "email": "rahul.dev@example.com",
+            "password": "Password123!",
+            "role": "EMPLOYEE",
+            "project_id": prj1["id"],
         },
     ).json()
 
@@ -121,6 +124,28 @@ def test_end_to_end_enterprise_workflow(client, db_session):
         },
     )
     assert ts1.status_code == 201
+    assert ts1.json()["project_type"] == "Development"
+    assert ts1.json()["project_manager_name"] == "Priya Manager"
+    wrong_project = client.post(
+        "/api/v1/timesheets/",
+        headers=emp_hdr,
+        json={
+            "project_id": prj2["id"],
+            "work_date": "2026-12-07",
+            "swon_won_number": "WON-IT-02",
+            "task": "Not assigned yet",
+            "worked_hours": 1.0,
+        },
+    )
+    assert wrong_project.status_code == 400
+    assert (
+        client.put(
+            f"/api/v1/users/{emp_user['id']}",
+            headers=admin_hdr,
+            json={"project_id": prj2["id"]},
+        ).status_code
+        == 200
+    )
     ts2 = client.post(
         "/api/v1/timesheets/",
         headers=emp_hdr,
@@ -183,10 +208,8 @@ def test_end_to_end_enterprise_workflow(client, db_session):
 def test_submit_week_rolls_back_if_project_deactivated(client, db_session):
     admin = create_test_user(db_session, name="Admin", email="adm_tx@example.com", role=UserRole.ADMIN)
     pm = create_test_user(db_session, name="PM", email="pm_tx@example.com", role=UserRole.PROJECT_MANAGER)
-    emp = create_test_user(db_session, name="Emp", email="emp_tx@example.com", role=UserRole.EMPLOYEE)
 
     admin_hdr = {"Authorization": f"Bearer {_login(client, admin.email)['access_token']}"}
-    emp_hdr = {"Authorization": f"Bearer {_login(client, emp.email)['access_token']}"}
 
     prj_active = client.post(
         "/api/v1/projects/",
@@ -208,6 +231,20 @@ def test_submit_week_rolls_back_if_project_deactivated(client, db_session):
             "project_manager_id": pm.id,
         },
     ).json()
+    emp = client.post(
+        "/api/v1/users/",
+        headers=admin_hdr,
+        json={
+            "name": "Emp",
+            "email": "emp_tx@example.com",
+            "password": "Password123!",
+            "role": "EMPLOYEE",
+            "project_id": prj_active["id"],
+        },
+    ).json()
+    emp_hdr = {
+        "Authorization": f"Bearer {_login(client, emp['email'])['access_token']}"
+    }
 
     # Employee creates two drafts in the same week
     client.post(
@@ -220,6 +257,14 @@ def test_submit_week_rolls_back_if_project_deactivated(client, db_session):
             "task": "Work 1",
             "worked_hours": 4.0,
         },
+    )
+    assert (
+        client.put(
+            f"/api/v1/users/{emp['id']}",
+            headers=admin_hdr,
+            json={"project_id": prj_soon_inactive["id"]},
+        ).status_code
+        == 200
     )
     client.post(
         "/api/v1/timesheets/",

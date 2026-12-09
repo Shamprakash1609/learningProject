@@ -5,10 +5,34 @@ from sqlalchemy.orm import Session
 from dtos.user_dto import UserCreateRequest, UserResponse, UserUpdateRequest
 from helpers.constants import UserRole
 from helpers.security import hash_password
+from models.employee_project_assignment_model import EmployeeProjectAssignment
 from models.project_model import Project
 from models.timesheet_model import Timesheet
 from models.token_model import Token
 from models.user_model import User
+
+
+def _validate_employee_project(db: Session, project_id: int) -> Project:
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Assigned project not found.",
+        )
+    if not project.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Employees can only be assigned to active projects.",
+        )
+    if (
+        not project.project_manager.is_active
+        or project.project_manager.role != UserRole.PROJECT_MANAGER.value
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The assigned project must have an active Project Manager.",
+        )
+    return project
 
 
 def create_user(db: Session, payload: UserCreateRequest) -> UserResponse:
@@ -19,6 +43,22 @@ def create_user(db: Session, payload: UserCreateRequest) -> UserResponse:
             detail="A user with this email already exists.",
         )
 
+    if payload.role == UserRole.EMPLOYEE and payload.project_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An assigned project is required when creating an employee.",
+        )
+    if payload.role != UserRole.EMPLOYEE and payload.project_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only employees can have an assigned project.",
+        )
+    project = (
+        _validate_employee_project(db, payload.project_id)
+        if payload.project_id is not None
+        else None
+    )
+
     user = User(
         name=payload.name.strip(),
         email=normalized_email,
@@ -28,6 +68,9 @@ def create_user(db: Session, payload: UserCreateRequest) -> UserResponse:
     )
     try:
         db.add(user)
+        if project is not None:
+            db.flush()
+            user.employee_assignment = EmployeeProjectAssignment(project=project)
         db.commit()
         db.refresh(user)
         return UserResponse.model_validate(user)
@@ -75,6 +118,10 @@ def get_user_by_id(db: Session, user_id: int, current_user: User) -> UserRespons
             )
             is not None
         )
+        if not is_associated and target.employee_assignment is not None:
+            is_associated = (
+                target.employee_assignment.project.project_manager_id == current_user.id
+            )
         if is_associated:
             return UserResponse.model_validate(target)
 
@@ -95,6 +142,54 @@ def update_user(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found.",
+        )
+
+    fields_set = payload.model_fields_set
+    new_role = payload.role or UserRole(target.role)
+    if new_role == UserRole.EMPLOYEE:
+        if "project_id" in fields_set:
+            if payload.project_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="An employee must have an assigned project.",
+                )
+            project = _validate_employee_project(db, payload.project_id)
+            if target.employee_assignment is None:
+                target.employee_assignment = EmployeeProjectAssignment(project=project)
+            else:
+                target.employee_assignment.project = project
+        elif target.role != UserRole.EMPLOYEE.value or (
+            "role" in fields_set and target.employee_assignment is None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="An assigned project is required when assigning the EMPLOYEE role.",
+            )
+    else:
+        if "project_id" in fields_set and payload.project_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only employees can have an assigned project.",
+            )
+        if target.employee_assignment is not None:
+            db.delete(target.employee_assignment)
+
+    if (
+        target.role == UserRole.PROJECT_MANAGER.value
+        and new_role != UserRole.PROJECT_MANAGER
+        and db.scalar(
+            select(Project.id)
+            .where(
+                Project.project_manager_id == target.id,
+                Project.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reassign the Project Manager's active projects before changing their role.",
         )
 
     if payload.email is not None:
@@ -121,6 +216,23 @@ def update_user(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Administrators cannot deactivate their own account.",
+            )
+        if (
+            not payload.is_active
+            and target.role == UserRole.PROJECT_MANAGER.value
+            and db.scalar(
+                select(Project.id)
+                .where(
+                    Project.project_manager_id == target.id,
+                    Project.is_active.is_(True),
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Reassign the Project Manager's active projects before deactivating their account.",
             )
         target.is_active = payload.is_active
 
@@ -150,6 +262,22 @@ def deactivate_user(db: Session, user_id: int, current_user: User) -> UserRespon
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Administrators cannot deactivate their own account.",
+        )
+    if (
+        target.role == UserRole.PROJECT_MANAGER.value
+        and db.scalar(
+            select(Project.id)
+            .where(
+                Project.project_manager_id == target.id,
+                Project.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reassign the Project Manager's active projects before deactivating their account.",
         )
 
     try:

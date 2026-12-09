@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from database.databasemanager import DatabaseManager, get_db
 from helpers.constants import UserRole
 from helpers.security import hash_password
+from models.employee_project_assignment_model import EmployeeProjectAssignment
 from main import app
 from models.user_model import User
 
@@ -64,3 +65,14 @@ def create_test_user(
     db_session.commit()
     db_session.refresh(user)
     return user
+
+
+def assign_employee_to_project(db_session, employee: User, project) -> None:
+    assignment = db_session.get(EmployeeProjectAssignment, employee.id)
+    if assignment is None:
+        db_session.add(
+            EmployeeProjectAssignment(employee=employee, project=project)
+        )
+    else:
+        assignment.project = project
+    db_session.commit()

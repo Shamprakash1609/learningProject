@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import create_engine, event, inspect
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from helpers.config import settings
@@ -60,6 +60,7 @@ class DatabaseManager:
         import models  # noqa: F401 - register all ORM models before create_all
         Base.metadata.create_all(bind=self.engine)
         self._migrate_legacy_otp_columns()
+        self._migrate_employee_project_assignments()
 
     def _migrate_legacy_otp_columns(self) -> None:
         if self.engine.dialect.name != "sqlite":
@@ -109,6 +110,53 @@ class DatabaseManager:
             tokens_table = Base.metadata.tables["tokens"]
             for index in tokens_table.indexes:
                 index.create(bind=connection, checkfirst=True)
+
+    def _migrate_employee_project_assignments(self) -> None:
+        with self.engine.begin() as connection:
+            inspector = inspect(connection)
+            project_columns = {
+                column["name"] for column in inspector.get_columns("projects")
+            }
+            if "project_type" not in project_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE projects ADD COLUMN project_type "
+                    "VARCHAR(30) NOT NULL DEFAULT 'Development'"
+                )
+
+            rows = connection.execute(
+                text(
+                    """
+                    SELECT t.employee_id, MIN(t.project_id) AS project_id
+                    FROM timesheets AS t
+                    JOIN users AS u ON u.id = t.employee_id
+                    JOIN projects AS p ON p.id = t.project_id
+                    JOIN users AS pm ON pm.id = p.project_manager_id
+                    WHERE u.role = 'EMPLOYEE'
+                      AND p.is_active IS TRUE
+                      AND pm.role = 'PROJECT_MANAGER'
+                      AND pm.is_active IS TRUE
+                    GROUP BY t.employee_id
+                    HAVING COUNT(DISTINCT t.project_id) = 1
+                    """
+                )
+            ).all()
+            for employee_id, project_id in rows:
+                existing = connection.execute(
+                    text(
+                        "SELECT employee_id FROM employee_project_assignments "
+                        "WHERE employee_id = :employee_id"
+                    ),
+                    {"employee_id": employee_id},
+                ).first()
+                if existing is None:
+                    connection.execute(
+                        text(
+                            "INSERT INTO employee_project_assignments "
+                            "(employee_id, project_id, assigned_at) "
+                            "VALUES (:employee_id, :project_id, CURRENT_TIMESTAMP)"
+                        ),
+                        {"employee_id": employee_id, "project_id": project_id},
+                    )
 
     def get_session(self) -> Session:
         """Return a new SQLAlchemy Session."""
